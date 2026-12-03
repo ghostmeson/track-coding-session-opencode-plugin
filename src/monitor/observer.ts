@@ -13,6 +13,12 @@ export interface SessionReader {
   get(input: { sessionID: string }): Promise<SessionSummary>
 }
 
+export interface MonitorEvent {
+  type: string
+  data: Record<string, unknown>
+  created: number
+}
+
 export interface MonitorDeps {
   session: SessionReader
   storage: PinStorage
@@ -20,6 +26,30 @@ export interface MonitorDeps {
   now?: () => number
   onFeed?: (feed: FeedSnapshot) => void
   onAlert?: (alert: FeedAlert) => void
+}
+
+export interface OpenTool {
+  id: string
+  name: string
+  input?: unknown
+  startedAt: number
+}
+
+export interface OpenModelStep {
+  id: string
+  startedAt: number
+}
+
+export interface PendingPermission {
+  id: string
+  action: string
+  resources: string[]
+  message?: string
+}
+
+export interface PendingForm {
+  id: string
+  title: string
 }
 
 export class SessionNotFoundError extends Error {
@@ -36,6 +66,28 @@ interface PresenceEntry {
 }
 
 const PRESENCE_TTL_MS = 30_000
+const FEED_THROTTLE_MS = 250
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {}
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value : ""
+}
+
+function number(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null
+}
+
+function oneLine(value: string, max = 140): string {
+  return value.replace(/\s+/g, " ").trim().slice(0, max)
+}
+
+function errorLine(error: unknown): string {
+  const value = record(error)
+  return oneLine(text(value.message) || text(value.type) || "unknown error", 100)
+}
 
 export class Monitor {
   readonly config: MonitorConfig
@@ -53,6 +105,19 @@ export class Monitor {
   private sessionFocused = false
   private dashboardFocus = new Map<string, boolean>()
   private lastAlert: { key: string; state: string } | null = null
+  private watchedSessions = new Set<string>()
+  private openTools = new Map<string, OpenTool>()
+  private openModelStep: OpenModelStep | null = null
+  private pendingPermission: PendingPermission | null = null
+  private pendingForm: PendingForm | null = null
+  private lastAssistantLine = ""
+  private lastEventAt = 0
+  private lastExecution: "started" | "succeeded" | "failed" | "interrupted" | null = null
+  private lastError = ""
+  private busy = false
+  private turnEnded = false
+  private retryAttempt = 0
+  private feedTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(deps: MonitorDeps) {
     this.session = deps.session
@@ -69,6 +134,7 @@ export class Monitor {
     if (!pin) return this.snapshot()
 
     this.pin = pin
+    this.watchedSessions = new Set([pin.sessionID])
     this.feed = {
       ...emptyFeed(this.now()),
       pin: pin.sessionID,
@@ -100,6 +166,7 @@ export class Monitor {
     const sameTarget = this.pin?.sessionID === sessionID && this.pin?.location === location
     this.pin = { sessionID, location, pinnedAt: this.now() }
     await savePin(this.storage, this.pin)
+    this.watchedSessions = new Set([sessionID])
 
     if (!sameTarget) {
       this.feed = {
@@ -107,6 +174,16 @@ export class Monitor {
         pin: sessionID,
         location,
       }
+      this.openTools.clear()
+      this.openModelStep = null
+      this.pendingPermission = null
+      this.pendingForm = null
+      this.lastAssistantLine = ""
+      this.lastExecution = null
+      this.lastError = ""
+      this.busy = false
+      this.turnEnded = false
+      this.retryAttempt = 0
     }
 
     this.feed.session = { id: info.id, title: info.title ?? info.id }
@@ -119,6 +196,7 @@ export class Monitor {
 
   async unwatch(): Promise<void> {
     this.pin = null
+    this.watchedSessions.clear()
     await clearPin(this.storage)
     this.feed = emptyFeed(this.now())
     this.emitFeed()
@@ -136,8 +214,24 @@ export class Monitor {
     return this.config
   }
 
+  getOpenTools(): ReadonlyMap<string, OpenTool> {
+    return this.openTools
+  }
+
+  getOpenModelStep(): OpenModelStep | null {
+    return this.openModelStep
+  }
+
+  getPending(): { permission: PendingPermission | null; form: PendingForm | null } {
+    return { permission: this.pendingPermission, form: this.pendingForm }
+  }
+
+  getLastEventAt(): number {
+    return this.lastEventAt
+  }
+
   isWatched(sessionID: string): boolean {
-    return this.pin?.sessionID === sessionID
+    return this.watchedSessions.has(sessionID)
   }
 
   updateFeed(patch: Partial<FeedSnapshot>, emit = true): void {
@@ -155,10 +249,274 @@ export class Monitor {
     if (emit) this.emitFeed()
   }
 
+  handleEvent(event: MonitorEvent): void {
+    const data = record(event.data)
+    const eventAt = number(event.created) ?? this.now()
+
+    if (event.type === "session.created" || event.type === "session.forked") {
+      this.trackChild(data)
+      return
+    }
+
+    if (event.type === "session.deleted") {
+      const sessionID = text(data.sessionID)
+      if (!this.watchedSessions.has(sessionID)) return
+      this.watchedSessions.delete(sessionID)
+      if (this.pin?.sessionID === sessionID) {
+        this.feed.status = "ended"
+        this.feed.attention = "Session ended"
+        this.emitFeed()
+      }
+      return
+    }
+
+    const sessionID = text(data.sessionID) || text(record(data.form).sessionID)
+    if (!sessionID || !this.watchedSessions.has(sessionID)) return
+
+    this.lastEventAt = eventAt
+
+    switch (event.type) {
+      case "session.renamed":
+        if (this.pin?.sessionID === sessionID) {
+          const title = text(data.title) || this.feed.session?.title || sessionID
+          this.feed.session = { id: sessionID, title }
+          this.feed.headline = title
+          this.emitFeed()
+        }
+        return
+
+      case "session.status": {
+        const status = record(data.status)
+        const type = text(status.type)
+        if (type === "busy") {
+          this.busy = true
+          this.turnEnded = false
+          this.retryAttempt = 0
+        } else if (type === "idle") {
+          this.busy = false
+        } else if (type === "retry") {
+          this.busy = true
+          this.retryAttempt = number(status.attempt) ?? 0
+        }
+        this.recompute()
+        return
+      }
+
+      case "session.execution.started":
+        this.lastExecution = "started"
+        this.turnEnded = false
+        this.busy = true
+        this.lastError = ""
+        this.retryAttempt = 0
+        this.openModelStep = null
+        this.recompute()
+        return
+
+      case "session.execution.succeeded":
+        this.lastExecution = "succeeded"
+        this.turnEnded = true
+        this.busy = false
+        this.openTools.clear()
+        this.openModelStep = null
+        this.recompute()
+        return
+
+      case "session.execution.failed":
+        this.lastExecution = "failed"
+        this.turnEnded = true
+        this.busy = false
+        this.lastError = errorLine(data.error)
+        this.openTools.clear()
+        this.openModelStep = null
+        this.recompute()
+        return
+
+      case "session.execution.interrupted":
+        this.lastExecution = "interrupted"
+        this.turnEnded = true
+        this.busy = false
+        this.openTools.clear()
+        this.openModelStep = null
+        this.recompute()
+        return
+
+      case "session.tool.input.started": {
+        const id = text(data.id)
+        if (!id) return
+        const existing = this.openTools.get(id)
+        this.openTools.set(id, {
+          id,
+          name: text(data.name) || existing?.name || "tool",
+          input: existing?.input,
+          startedAt: existing?.startedAt ?? eventAt,
+        })
+        this.recompute()
+        return
+      }
+
+      case "session.tool.called": {
+        const id = text(data.id)
+        if (!id) return
+        const existing = this.openTools.get(id)
+        this.openTools.set(id, {
+          id,
+          name: existing?.name ?? "tool",
+          input: data.input,
+          startedAt: existing?.startedAt ?? eventAt,
+        })
+        this.recompute()
+        return
+      }
+
+      case "session.tool.success":
+      case "session.tool.failed": {
+        const id = text(data.id)
+        if (!id) return
+        if (event.type === "session.tool.failed") this.lastError = errorLine(data.error)
+        this.openTools.delete(id)
+        this.recompute()
+        return
+      }
+
+      case "session.step.started":
+        this.openModelStep = {
+          id: text(data.assistantMessageID) || "step",
+          startedAt: eventAt,
+        }
+        this.recompute()
+        return
+
+      case "session.step.ended":
+      case "session.step.failed":
+        this.openModelStep = null
+        if (event.type === "session.step.failed") this.lastError = errorLine(data.error)
+        this.recompute()
+        return
+
+      case "session.text.ended":
+        this.lastAssistantLine = oneLine(text(data.text))
+        this.recompute()
+        return
+
+      case "session.text.started":
+      case "session.text.delta":
+      case "session.step.first-token":
+      case "session.step.streamed":
+        this.recompute(false)
+        return
+
+      case "permission.asked":
+        this.pendingPermission = {
+          id: text(data.id),
+          action: text(data.action),
+          resources: Array.isArray(data.resources) ? data.resources.filter((item): item is string => typeof item === "string") : [],
+          message: text(data.message) || undefined,
+        }
+        this.recompute()
+        return
+
+      case "permission.replied":
+        this.pendingPermission = null
+        this.recompute()
+        return
+
+      case "form.created": {
+        const form = record(data.form)
+        this.pendingForm = {
+          id: text(form.id),
+          title: text(form.title) || "Input requested",
+        }
+        this.recompute()
+        return
+      }
+
+      case "form.replied":
+      case "form.cancelled":
+        this.pendingForm = null
+        this.recompute()
+        return
+
+      case "session.idle":
+        this.busy = false
+        this.recompute()
+        return
+
+      default:
+        return
+    }
+  }
+
+  private trackChild(data: Record<string, unknown>): void {
+    const parentID = text(data.parentID)
+    const sessionID = text(data.sessionID)
+    if (!parentID || !sessionID) return
+    if (this.pin?.sessionID === parentID || this.watchedSessions.has(parentID)) {
+      this.watchedSessions.add(sessionID)
+    }
+  }
+
+  private summary(): string {
+    if (this.pendingPermission) {
+      const resource = this.pendingPermission.resources[0] ?? ""
+      return oneLine(`Permission: ${this.pendingPermission.action} ${resource}`)
+    }
+    if (this.pendingForm) return oneLine(`Form: ${this.pendingForm.title}`)
+    if (this.lastExecution === "failed") return oneLine(`Execution failed: ${this.lastError}`)
+    if (this.lastExecution === "interrupted") return "Execution interrupted"
+    if (this.retryAttempt > 0) return `Retrying (attempt ${this.retryAttempt})`
+    if (this.turnEnded) return this.lastAssistantLine || "Turn complete"
+    return ""
+  }
+
+  private deriveStatus(): FeedStatus {
+    if (this.feed.status === "ended") return "ended"
+    if (this.pendingPermission || this.pendingForm) return "waiting"
+    if (this.turnEnded && !this.busy) return "waiting"
+    if (this.busy || this.openTools.size > 0 || this.openModelStep) return "working"
+    return "idle"
+  }
+
+  private recompute(emit = true): void {
+    const status = this.deriveStatus()
+    const attention = this.summary()
+    const changed = this.feed.status !== status || this.feed.attention !== attention
+    this.feed = {
+      ...this.feed,
+      status,
+      attention,
+      updatedAt: this.now(),
+    }
+    if (changed && emit) this.emitFeed()
+    else if (changed) this.queueFeed()
+  }
+
   emitFeed(): void {
     this.revision += 1
     this.feed = { ...this.feed, updatedAt: this.now() }
     this.onFeed(this.snapshotInternal())
+  }
+
+  queueFeed(delay = FEED_THROTTLE_MS): void {
+    if (this.feedTimer) return
+    this.feedTimer = setTimeout(() => {
+      this.feedTimer = null
+      this.emitFeed()
+    }, delay)
+  }
+
+  flushFeed(): void {
+    if (this.feedTimer) {
+      clearTimeout(this.feedTimer)
+      this.feedTimer = null
+    }
+    this.emitFeed()
+  }
+
+  stop(): void {
+    if (this.feedTimer) {
+      clearTimeout(this.feedTimer)
+      this.feedTimer = null
+    }
   }
 
   emitAlert(alert: FeedAlert): void {

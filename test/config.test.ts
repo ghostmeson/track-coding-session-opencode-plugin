@@ -26,6 +26,10 @@ describe("parseOptions", () => {
     })
   })
 
+  test("allows an explicit null headline model", () => {
+    expect(parseOptions({ headlineModel: null }).headlineModel).toBeNull()
+  })
+
   test("rejects invalid values and falls back", () => {
     const parsed = parseOptions({
       headlineModel: { providerID: "", modelID: 4 },

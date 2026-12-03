@@ -13,7 +13,7 @@ export interface MonitorConfig {
 }
 
 export const defaultConfig: MonitorConfig = {
-  headlineModel: null,
+  headlineModel: { providerID: "opencode", modelID: "deepseek-v4.1-flash-free" },
   headlineIntervalMs: 60_000,
   stallThresholdMs: 180_000,
   loopThreshold: 3,
@@ -25,11 +25,12 @@ function positiveNumber(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback
 }
 
-function readModel(value: unknown): HeadlineModel | null {
-  if (!value || typeof value !== "object") return null
+function readModel(value: unknown, fallback: HeadlineModel | null): HeadlineModel | null {
+  if (value === null) return null
+  if (value === undefined || typeof value !== "object") return fallback
   const record = value as Record<string, unknown>
-  if (typeof record.providerID !== "string" || typeof record.modelID !== "string") return null
-  if (!record.providerID.trim() || !record.modelID.trim()) return null
+  if (typeof record.providerID !== "string" || typeof record.modelID !== "string") return fallback
+  if (!record.providerID.trim() || !record.modelID.trim()) return fallback
   return { providerID: record.providerID, modelID: record.modelID }
 }
 
@@ -38,7 +39,7 @@ export function parseOptions(raw: unknown): MonitorConfig {
   const defaults = defaultConfig
 
   return {
-    headlineModel: readModel(source.headlineModel),
+    headlineModel: readModel(source.headlineModel, defaults.headlineModel),
     headlineIntervalMs: positiveNumber(source.headlineIntervalMs, defaults.headlineIntervalMs),
     stallThresholdMs: positiveNumber(source.stallThresholdMs, defaults.stallThresholdMs),
     loopThreshold: Math.max(2, Math.floor(positiveNumber(source.loopThreshold, defaults.loopThreshold))),

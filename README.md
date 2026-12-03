@@ -60,7 +60,7 @@ Options are passed through the plugin entry:
 }
 ```
 
-- `headlineModel`: optional small model for the feature headline. Without it, the deterministic headline is used.
+- `headlineModel`: small model for the feature headline. Defaults to `opencode/deepseek-v4.1-flash-free`. Set it to `null` to use only the deterministic headline.
 - `headlineIntervalMs`: minimum gap between model headline calls.
 - `stallThresholdMs`: no-activity window before a busy session is labelled stalled.
 - `loopThreshold`: consecutive identical failures before a loop is labelled.

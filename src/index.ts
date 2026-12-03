@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./config.ts"
-import { Monitor, SessionNotFoundError } from "./monitor/observer.ts"
+import { Monitor, SessionNotFoundError, type MonitorEvent } from "./monitor/observer.ts"
 import type { PinStorage } from "./monitor/pin.ts"
 import { MonitorRpc } from "./rpc.ts"
 
@@ -70,7 +70,25 @@ export default Plugin.define({
 
     await monitor.load()
 
+    const abort = new AbortController()
+    void (async () => {
+      while (!abort.signal.aborted) {
+        try {
+          for await (const event of ctx.event.subscribe({ signal: abort.signal })) {
+            monitor.handleEvent(event as unknown as MonitorEvent)
+          }
+        } catch (error) {
+          if (abort.signal.aborted) return
+          console.error("[session-monitor] event stream failed", error)
+        }
+        if (abort.signal.aborted) return
+        await new Promise((resolve) => setTimeout(resolve, 1_000))
+      }
+    })()
+
     return async () => {
+      abort.abort()
+      monitor.stop()
       await registration.dispose()
     }
   },
