@@ -2,7 +2,9 @@ import type { FeedAlert, FeedSession, FeedSnapshot, FeedStatus } from "../rpc.ts
 import type { MonitorConfig } from "../config.ts"
 import { evaluateAttention, FailureTracker, failureSignature, type AttentionResult } from "./attention.ts"
 import { emptyFeed } from "./feed.ts"
+import { HeadlineWriter, type TextGenerator } from "./headline.ts"
 import { NotificationPolicy } from "./notify-policy.ts"
+import type { HeadlineInput } from "./prompt.ts"
 import { clearPin, loadPin, savePin, type PinRecord, type PinStorage } from "./pin.ts"
 import { StepGrouper } from "./step-grouper.ts"
 
@@ -29,6 +31,7 @@ export interface MonitorDeps {
   now?: () => number
   onFeed?: (feed: FeedSnapshot) => void
   onAlert?: (alert: FeedAlert) => void
+  generate?: TextGenerator
 }
 
 export interface OpenTool {
@@ -125,6 +128,7 @@ export class Monitor {
   private readonly grouper: StepGrouper
   private readonly failures = new FailureTracker()
   private readonly notifications = new NotificationPolicy()
+  private readonly headlines: HeadlineWriter
   private lastAttention: AttentionResult | null = null
 
   constructor(deps: MonitorDeps) {
@@ -136,6 +140,7 @@ export class Monitor {
     this.onAlert = deps.onAlert ?? (() => {})
     this.feed = emptyFeed(this.now())
     this.grouper = new StepGrouper(deps.config.stepGapMs)
+    this.headlines = new HeadlineWriter(deps.config.headlineModel, deps.config.headlineIntervalMs, deps.generate)
   }
 
   async load(): Promise<FeedSnapshot> {
@@ -144,6 +149,7 @@ export class Monitor {
 
     this.pin = pin
     this.watchedSessions = new Set([pin.sessionID])
+    this.headlines.reset()
     this.feed = {
       ...emptyFeed(this.now()),
       pin: pin.sessionID,
@@ -153,7 +159,7 @@ export class Monitor {
     try {
       const info = await this.session.get({ sessionID: pin.sessionID })
       this.feed.session = { id: info.id, title: info.title ?? info.id }
-      this.feed.headline = info.title ?? info.id
+      this.feed.headline = this.headlines.fallback(this.headlineInput())
       this.feed.status = "idle"
     } catch {
       this.feed.status = "ended"
@@ -161,6 +167,7 @@ export class Monitor {
     }
 
     this.emitFeed()
+    this.refreshHeadline()
     return this.snapshot()
   }
 
@@ -196,14 +203,18 @@ export class Monitor {
       this.grouper.reset()
       this.failures.reset()
       this.notifications.reset()
+      this.headlines.reset()
       this.lastAttention = null
     }
 
     this.feed.session = { id: info.id, title: info.title ?? info.id }
-    this.feed.headline = info.title ?? info.id
+    if (!this.headlines.getLastHeadline()) {
+      this.feed.headline = this.headlines.fallback(this.headlineInput())
+    }
     if (this.feed.status === "ended" || this.feed.status === "disconnected") this.feed.status = "idle"
     this.feed.attention = ""
     this.emitFeed()
+    this.refreshHeadline()
     return this.snapshot()
   }
 
@@ -213,6 +224,7 @@ export class Monitor {
     this.grouper.reset()
     this.failures.reset()
     this.notifications.reset()
+    this.headlines.reset()
     this.lastAttention = null
     await clearPin(this.storage)
     this.feed = emptyFeed(this.now())
@@ -299,8 +311,8 @@ export class Monitor {
         if (this.pin?.sessionID === sessionID) {
           const title = text(data.title) || this.feed.session?.title || sessionID
           this.feed.session = { id: sessionID, title }
-          this.feed.headline = title
           this.emitFeed()
+          this.refreshHeadline()
         }
         return
 
@@ -444,6 +456,7 @@ export class Monitor {
       case "session.text.ended":
         this.lastAssistantLine = oneLine(text(data.text))
         this.recompute()
+        this.refreshHeadline()
         return
 
       case "session.text.started":
@@ -505,6 +518,34 @@ export class Monitor {
 
   private lastStepLabel(): string {
     return this.grouper.getCurrentStep()?.label ?? this.grouper.getSteps().at(-1)?.label ?? "unknown"
+  }
+
+  private headlineInput(): HeadlineInput {
+    const steps = this.grouper.getSteps()
+    return {
+      sessionTitle: this.feed.session?.title ?? "",
+      currentStep: this.grouper.getCurrentStep()?.label ?? "",
+      recentSteps: steps.slice(-5).map((step) => step.label),
+      files: [...new Set(steps.flatMap((step) => step.files))].slice(-10),
+      lastAssistantLine: this.lastAssistantLine,
+      status: this.feed.status,
+    }
+  }
+
+  private refreshHeadline(): void {
+    const input = this.headlineInput()
+    const fallback = this.headlines.fallback(input)
+    if (!this.headlines.getLastHeadline() && this.feed.headline !== fallback) {
+      this.feed.headline = fallback
+      this.emitFeed()
+    }
+    const target = this.pin?.sessionID
+    void this.headlines.maybeGenerate(input, this.now()).then((headline) => {
+      if (!headline || this.pin?.sessionID !== target) return
+      if (this.feed.headline === headline) return
+      this.feed.headline = headline
+      this.emitFeed()
+    })
   }
 
   private summary(status: FeedStatus): string {
@@ -601,6 +642,7 @@ export class Monitor {
     this.feed.steps = this.grouper.getSteps()
     this.applyStatus()
     this.emitFeed()
+    this.refreshHeadline()
   }
 
   emitFeed(): void {

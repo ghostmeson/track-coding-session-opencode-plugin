@@ -24,6 +24,15 @@ export default Plugin.define({
       now: () => Date.now(),
       onFeed: (feed) => emitFeed(feed),
       onAlert: (alert) => emitAlert(alert),
+      generate: {
+        generate: async (input) => {
+          const result = await ctx.experimental.generate.text({
+            model: { providerID: input.model.providerID, id: input.model.id },
+            prompt: input.prompt,
+          })
+          return { text: result.text }
+        },
+      },
     })
 
     const registration = await ctx.rpc.register(MonitorRpc, {

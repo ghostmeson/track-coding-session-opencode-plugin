@@ -34,6 +34,7 @@ async function setup(
     sessions?: SessionSummary[]
     onFeed?: () => void
     onAlert?: (alert: import("../src/rpc.ts").FeedAlert) => void
+    generate?: import("../src/monitor/headline.ts").TextGenerator
   } = {},
 ) {
   const clock = createClock()
@@ -44,6 +45,7 @@ async function setup(
     now: () => clock.now(),
     onFeed: options.onFeed,
     onAlert: options.onAlert,
+    generate: options.generate,
   })
   await monitor.watch("s1", "/project")
   clock.advance(1)
@@ -246,6 +248,23 @@ describe("Monitor event ingestion", () => {
     monitor.focus({ source: "session", sessionID: "s1", focused: false })
     monitor.tick()
     expect(alerts).toEqual([])
+  })
+
+  test("uses the configured model for the headline", async () => {
+    let calls = 0
+    let seenModel = ""
+    const generate = {
+      generate: async (input: { model: { providerID: string; id: string } }) => {
+        calls += 1
+        seenModel = `${input.model.providerID}/${input.model.id}`
+        return { text: "Building archive export" }
+      },
+    }
+    const { monitor } = await setup({ generate })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(monitor.snapshot().headline).toBe("Building archive export")
+    expect(calls).toBe(1)
+    expect(seenModel).toBe("opencode/deepseek-v4.1-flash-free")
   })
 
   test("feed emissions are throttled until flushed", async () => {
