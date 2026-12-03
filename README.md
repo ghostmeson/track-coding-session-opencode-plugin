@@ -247,7 +247,7 @@ bun run demo
 Current verification:
 
 ```text
-bun test        140 pass, 0 fail
+bun test        145 pass, 0 fail
 tsc --noEmit    clean
 bun run demo    all dashboard states render
 ```
