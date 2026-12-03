@@ -1,0 +1,138 @@
+import { describe, expect, test } from "bun:test"
+import { DashboardClient, type MonitorApi } from "../src/dashboard/client.ts"
+import type { FeedAlert, FeedSnapshot } from "../src/rpc.ts"
+import { feed } from "./helpers/events.ts"
+
+function fakeApi(overrides: Partial<MonitorApi> & { onState?: () => void } = {}) {
+  const listeners: Record<string, (event: any) => void> = {}
+  let attachCalls = 0
+  let stateCalls = 0
+  const focusCalls: unknown[] = []
+  const api: MonitorApi = {
+    state: async () => {
+      stateCalls += 1
+      overrides.onState?.()
+      return feed({ pin: "s1", revision: 1, status: "working", headline: "Building archive" })
+    },
+    attach: async () => {
+      attachCalls += 1
+      return { primary: true }
+    },
+    heartbeat: async () => {},
+    detach: async () => {},
+    focus: async (input) => {
+      focusCalls.push(input)
+    },
+    events: {
+      on: ((name: string, listener: (event: any) => void) => {
+        listeners[name] = listener
+        return () => {}
+      }) as MonitorApi["events"]["on"],
+    },
+    ...overrides,
+  }
+  return {
+    api,
+    listeners,
+    attachCalls: () => attachCalls,
+    stateCalls: () => stateCalls,
+    focusCalls,
+  }
+}
+
+describe("DashboardClient", () => {
+  test("attaches, snapshots, and applies live feed events", async () => {
+    const fake = fakeApi()
+    const feeds: FeedSnapshot[] = []
+    const statuses: string[] = []
+    const client = new DashboardClient({
+      onFeed: (value) => feeds.push(value),
+      onAlert: () => {},
+      onStatus: (value) => statuses.push(value),
+      connect: async () => ({ api: fake.api, close: () => {} }),
+    })
+    await client.startOnce()
+    expect(fake.attachCalls()).toBe(1)
+    expect(fake.stateCalls()).toBe(1)
+    expect(statuses).toEqual(["live"])
+    fake.listeners["feed.updated"]?.({ data: { feed: feed({ pin: "s1", revision: 2 }) } })
+    expect(feeds.at(-1)?.revision).toBe(2)
+    client.stop()
+  })
+
+  test("does not lose an event that races the initial snapshot", async () => {
+    const fake = fakeApi()
+    const feeds: FeedSnapshot[] = []
+    fake.api.state = async () => {
+      fake.listeners["feed.updated"]?.({ data: { feed: feed({ pin: "s1", revision: 2 }) } })
+      return feed({ pin: "s1", revision: 1 })
+    }
+    const client = new DashboardClient({
+      onFeed: (value) => feeds.push(value),
+      onAlert: () => {},
+      onStatus: () => {},
+      connect: async () => ({ api: fake.api, close: () => {} }),
+    })
+    await client.startOnce()
+    expect(feeds.map((value) => value.revision)).toEqual([1, 2])
+    client.stop()
+  })
+
+  test("only the primary dashboard raises alerts", async () => {
+    const fake = fakeApi({ attach: async () => ({ primary: false }) })
+    const alerts: FeedAlert[] = []
+    const client = new DashboardClient({
+      onFeed: () => {},
+      onAlert: (alert) => alerts.push(alert),
+      onStatus: () => {},
+      connect: async () => ({ api: fake.api, close: () => {} }),
+    })
+    await client.startOnce()
+    fake.listeners["alert"]?.({
+      data: {
+        alert: {
+          id: "a1",
+          state: "waiting",
+          title: "Build archive — waiting",
+          body: "Permission requested",
+          sessionLabel: "Build archive",
+          at: 1,
+        },
+      },
+    })
+    expect(alerts).toEqual([])
+    client.stop()
+  })
+
+  test("reports focus and resyncs on demand", async () => {
+    const fake = fakeApi()
+    const client = new DashboardClient({
+      location: "/project",
+      onFeed: () => {},
+      onAlert: () => {},
+      onStatus: () => {},
+      connect: async () => ({ api: fake.api, close: () => {} }),
+    })
+    await client.startOnce()
+    client.setFocus(true)
+    expect(fake.focusCalls[0]).toMatchObject({ source: "dashboard", focused: true })
+    client.resync()
+    expect(fake.stateCalls()).toBe(2)
+    client.stop()
+  })
+
+  test("rejects a failed initial snapshot", async () => {
+    const fake = fakeApi()
+    fake.api.state = async () => {
+      throw new Error("offline")
+    }
+    const client = new DashboardClient({
+      onFeed: () => {},
+      onAlert: () => {},
+      onStatus: () => {},
+      connect: async () => ({ api: fake.api, close: () => {} }),
+    })
+    await expect(client.startOnce()).rejects.toThrow("offline")
+    client.stop()
+  })
+})
