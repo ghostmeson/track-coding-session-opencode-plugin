@@ -19,8 +19,9 @@
     "opencode-plugin",
     "session",
     "monitor",
-    "tui",
-    "ink"
+    "streaming",
+    "terminal",
+    "tui"
   ],
   "exports": {
     ".": "./src/index.ts",
@@ -43,13 +44,10 @@
   "dependencies": {
     "@opencode/client": "latest",
     "@opencode/plugin": "latest",
-    "ink": "latest",
-    "react": "latest",
     "solid-js": "^1.9.0"
   },
   "devDependencies": {
     "@types/node": "latest",
-    "@types/react": "latest",
     "bun-types": "latest",
     "typescript": "latest"
   },

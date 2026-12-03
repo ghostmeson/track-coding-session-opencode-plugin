@@ -8,12 +8,17 @@ The dashboard shows what the agent is working on, what it just did, and whether 
 
 ```text
 Session Monitor · Build archive export
-Building archive creation [WORKING]
-14:32  Reading archive          src/archive   3 files
-14:33  Writing archive logic    src/archive   2 files
-14:34  Running tests            bun test      (20s)
-live · updated 5s ago · q quit · ↑/↓ scroll
+watching since 14:30 · q quit
+
+14:32  Reading archive · src/archive — 3 files
+14:33  Writing archive logic · src/archive — 2 files
+14:34  Running tests · bun test — passed
+
+[WORKING] Building archive creation
+live · updated 2s ago · q quit · r resync
 ```
+
+Completed steps are appended to the terminal log and never rewritten. Only the small live block at the bottom updates.
 
 ## Why
 
@@ -21,7 +26,7 @@ An OpenCode session is a long-running process. Watching it means keeping the ter
 
 - one session is pinned as the subject;
 - a server-side observer turns the event stream into intent-level steps;
-- a standalone Ink dashboard renders the feed in its own terminal;
+- a standalone streaming dashboard appends completed steps to a terminal log and keeps a small live status block at the bottom;
 - alerts tell you when the session is waiting, stalled, or looping.
 
 The monitor never writes to the session. It does not answer permissions, interrupt work, or send prompts.
@@ -34,6 +39,7 @@ The monitor never writes to the session. It does not answer permissions, interru
 - **Attention states.** The dashboard distinguishes working, idle, waiting for input, stalled, looping, ended, and disconnected.
 - **Alerts that respect focus.** Waiting, stall, and loop transitions raise one native notification each, suppressed while you are looking at the watched session or the dashboard.
 - **A real separate process.** The dashboard keeps updating while the session window is minimized or closed. If the connection drops, it says so instead of presenting a stale feed as live.
+- **Log-like output.** Finished steps are printed once and stay in terminal scrollback. Only the current status and in-flight steps update in place, so the screen does not rewrite itself.
 - **Child activity is attributed.** Work in delegated child sessions counts toward the pinned session and is marked as delegated. Pinning mid-run discovers active subagents and shows their work immediately.
 - **Reasoning counts as activity.** A session that is streaming model output stays `WORKING` instead of looking idle while no tool call is open.
 
@@ -105,11 +111,9 @@ On macOS, the launcher opens a new Terminal or iTerm window. If it cannot, OpenC
 | Key | Action |
 | --- | --- |
 | `q` / `Esc` | Quit the dashboard. This stops its alerts but keeps the pin. |
-| `↑` / `↓` | Scroll one step. |
-| `PgUp` / `PgDn` | Scroll one page. |
-| `g` | Jump to the oldest visible step. |
-| `G` | Jump back to the newest step. |
 | `r` | Resync from the server. |
+
+Completed steps stay in the terminal scrollback. Use the terminal's normal scrollback and search instead of an in-app pager.
 
 The dashboard also reports terminal focus and sends a heartbeat every 10 seconds. Closing it releases the presence lease and stops alerts; the pin remains.
 
@@ -180,7 +184,7 @@ To run without model calls:
 flowchart LR
   A[OpenCode session events] --> B[Monitor observer]
   B --> C[RPC feed and alert events]
-  C --> D[Ink dashboard]
+  C --> D[Streaming dashboard]
   D --> E[Terminal UI and native alerts]
   D -->|attach, heartbeat, focus| C
 ```
@@ -191,7 +195,7 @@ flowchart LR
 - `src/monitor/attention.ts` and `src/monitor/notify-policy.ts` decide the current state and whether a transition should alert.
 - `src/monitor/headline.ts` calls the configured model with a digest, a 60-second cap, and a deterministic fallback.
 - `src/tui.ts` registers the commands, launches the terminal, and reports the current route and terminal focus.
-- `src/dashboard/` is the standalone Ink app, its RPC client, formatting, and notification adapter.
+- `src/dashboard/` is the standalone streaming dashboard, its RPC client, log formatting, and notification adapter.
 - `src/rpc.ts` is the typed contract shared by the server, TUI, and dashboard.
 
 The server owns one observer for the whole OpenCode instance. The dashboard is a client: it attaches with a 30-second lease, sends a heartbeat every 10 seconds, and is the primary notifier while attached. A second dashboard cannot be opened by the TUI; the existing one is retargeted instead.
@@ -247,7 +251,7 @@ bun run demo
 Current verification:
 
 ```text
-bun test        145 pass, 0 fail
+bun test        150 pass, 0 fail
 tsc --noEmit    clean
 bun run demo    all dashboard states render
 ```
@@ -297,7 +301,8 @@ src/
     prompt.ts            headline digest and prompt
   dashboard/
     main.tsx             standalone entrypoint
-    app.tsx              Ink UI, input, focus, cleanup
+    stream.ts            streaming terminal renderer and input handling
+    log.ts               completed-step log selection and formatting
     client.ts            service discovery, attach, heartbeat, reconnect
     format.ts            pure view model
     notify.ts            native notification and bell fallback
@@ -318,4 +323,4 @@ You can use, copy, modify, merge, publish, distribute, sublicense, and sell copi
 
 ---
 
-Built with [Bun](https://bun.sh), [Ink](https://github.com/vadimdemedes/ink), and the [OpenCode plugin API](https://opencode.ai/docs/build/plugins/).
+Built with [Bun](https://bun.sh) and the [OpenCode plugin API](https://opencode.ai/docs/build/plugins/).

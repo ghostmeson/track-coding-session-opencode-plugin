@@ -102,7 +102,7 @@ export function formatFeed(feed: FeedSnapshot, options: DashboardOptions): Dashb
       ? "Reconnecting... · q quit"
       : feed.steps.length === 0
         ? "live · waiting for activity · q quit"
-        : `live · updated ${formatElapsed(Math.max(0, options.now - feed.updatedAt))} ago · q quit · ↑/↓ scroll`
+        : `live · updated ${formatElapsed(Math.max(0, options.now - feed.updatedAt))} ago · q quit`
 
   return {
     header: truncate(header, width),
