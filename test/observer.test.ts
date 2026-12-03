@@ -397,6 +397,15 @@ describe("Monitor event ingestion", () => {
     expect(monitor.snapshot().status).toBe("working")
   })
 
+  test("deleting a busy child returns the feed to idle", async () => {
+    const { monitor } = await setup()
+    monitor.handleEvent(event("session.created", { sessionID: "c1", parentID: "s1" }))
+    monitor.handleEvent(event("session.execution.started", { sessionID: "c1" }))
+    expect(monitor.snapshot().status).toBe("working")
+    monitor.handleEvent(event("session.deleted", { sessionID: "c1" }))
+    expect(monitor.snapshot().status).toBe("idle")
+  })
+
   test("a child retry does not show on the pinned feed", async () => {
     const { monitor } = await setup({
       sessions: [

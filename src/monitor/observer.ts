@@ -257,6 +257,11 @@ export class Monitor {
         this.feed.status = "ended"
         this.feed.attention = "Session ended"
         this.emitFeed()
+      } else {
+        this.clearSessionTools(sessionID)
+        this.openModelSteps.delete(sessionID)
+        this.busySessions.delete(sessionID)
+        this.commitSteps()
       }
       return
     }
