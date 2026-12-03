@@ -10,6 +10,7 @@ function fakeContext(options: {
 } = {}) {
   const toasts: Array<{ message: string; variant?: string }> = []
   const commands: Array<{ id: string; run: (input?: string) => unknown }> = []
+  const launchCalls: Array<Record<string, unknown>> = []
   const calls = {
     watch: [] as unknown[],
     state: [] as unknown[],
@@ -41,7 +42,14 @@ function fakeContext(options: {
   }
   const focus = { value: true }
   const context = {
-    options: { focusIntervalMs: 10, focusProbe: async () => focus.value },
+    options: {
+      focusIntervalMs: 10,
+      focusProbe: async () => focus.value,
+      launch: (options: Record<string, unknown>) => {
+        launchCalls.push(options)
+        return { launched: true, command: "monitor opened" }
+      },
+    },
     location: { directory: "/project" },
     data: { location: { default: () => ({ directory: "/project" }) } },
     renderer: { focused: true },
@@ -57,7 +65,7 @@ function fakeContext(options: {
       },
     },
   }
-  return { context, toasts, commands, calls, focus }
+  return { context, toasts, commands, calls, focus, launchCalls }
 }
 
 describe("session monitor TUI commands", () => {
@@ -68,6 +76,18 @@ describe("session monitor TUI commands", () => {
     await watch?.run()
     expect(fake.calls.watch[0]).toMatchObject({ sessionID: "s1", location: "/project" })
     expect(fake.toasts.at(-1)?.message).toContain("already open")
+    cleanup?.()
+  })
+
+  test("watch launches the dashboard when none is attached", async () => {
+    const fake = fakeContext()
+    const cleanup = await plugin.setup(fake.context as never)
+    const watch = fake.commands.find((command) => command.id === "session-monitor.watch")
+    await watch?.run()
+    expect(fake.calls.watch[0]).toMatchObject({ sessionID: "s1", location: "/project" })
+    expect(fake.launchCalls[0]).toMatchObject({ location: "/project" })
+    expect(typeof fake.launchCalls[0]?.clientID).toBe("string")
+    expect(fake.toasts.at(-1)?.message).toContain("Monitor opened")
     cleanup?.()
   })
 

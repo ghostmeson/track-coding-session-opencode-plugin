@@ -264,6 +264,95 @@ describe("Monitor event ingestion", () => {
     expect(seenModel).toBe("opencode/deepseek-v4.1-flash-free")
   })
 
+  test("a successful tool clears the failure streak before later failures", async () => {
+    const { monitor } = await setup()
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    const tool = (id: string, ok: boolean) => {
+      monitor.handleEvent(event("session.tool.input.started", { sessionID: "s1", id, name: "bash" }))
+      monitor.handleEvent(event("session.tool.called", { sessionID: "s1", id, input: { command: "bun test" } }))
+      monitor.handleEvent(
+        event(ok ? "session.tool.success" : "session.tool.failed", {
+          sessionID: "s1",
+          id,
+          content: [],
+          error: { message: "failed" },
+        }),
+      )
+    }
+    tool("c1", false)
+    tool("c2", false)
+    tool("c3", true)
+    tool("c4", false)
+    tool("c5", false)
+    expect(monitor.snapshot().status).not.toBe("looping")
+    tool("c6", false)
+    expect(monitor.snapshot().status).toBe("looping")
+  })
+
+  test("interrupted, cancelled, and idle events settle the feed", async () => {
+    const { monitor } = await setup()
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    monitor.handleEvent(event("session.execution.interrupted", { sessionID: "s1" }))
+    expect(monitor.snapshot().status).toBe("waiting")
+    expect(monitor.snapshot().attention).toBe("Execution interrupted")
+
+    const second = await setup()
+    second.monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    second.monitor.handleEvent(
+      event("form.created", {
+        sessionID: "s1",
+        form: { id: "f1", sessionID: "s1", title: "Choose a format" },
+      }),
+    )
+    second.monitor.handleEvent(event("form.cancelled", { sessionID: "s1", id: "f1" }))
+    expect(second.monitor.snapshot().status).toBe("working")
+    expect(second.monitor.snapshot().attention).toBe("")
+
+    const third = await setup()
+    third.monitor.handleEvent(
+      event("session.status", { sessionID: "s1", status: { type: "busy" } }),
+    )
+    expect(third.monitor.snapshot().status).toBe("working")
+    third.monitor.handleEvent(
+      event("session.status", { sessionID: "s1", status: { type: "idle" } }),
+    )
+    expect(third.monitor.snapshot().status).toBe("idle")
+    third.monitor.handleEvent(event("session.idle", { sessionID: "s1" }))
+    expect(third.monitor.snapshot().status).toBe("idle")
+  })
+
+  test("forked sessions join the watched family", async () => {
+    const { monitor } = await setup()
+    monitor.handleEvent(event("session.forked", { sessionID: "f1", parentID: "s1" }))
+    monitor.handleEvent(event("session.execution.started", { sessionID: "f1" }))
+    expect(monitor.snapshot().status).toBe("working")
+  })
+
+  test("a late headline result cannot overwrite a retargeted session", async () => {
+    let release: (value: { text: string }) => void = () => {}
+    const gate = new Promise<{ text: string }>((resolve) => {
+      release = resolve
+    })
+    let calls = 0
+    const { monitor } = await setup({
+      sessions: [
+        { id: "s1", title: "Build archive" },
+        { id: "s2", title: "Fix imports" },
+      ],
+      generate: {
+        generate: () => {
+          calls += 1
+          return calls === 1 ? gate : new Promise(() => {})
+        },
+      },
+    })
+    await monitor.watch("s2", "/project")
+    release({ text: "Stale headline" })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(monitor.snapshot().headline).toBe("Fix imports")
+  })
+
   test("feed emissions are throttled until the timer fires", async () => {
     let feeds = 0
     const { monitor } = await setup({ onFeed: () => feeds++ })

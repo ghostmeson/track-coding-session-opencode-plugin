@@ -1,4 +1,4 @@
-export type ToolCategory = "read" | "search" | "edit" | "command" | "delegate" | "skill" | "plan" | "other"
+import type { ToolCategory } from "../rpc.ts"
 
 export interface ToolClassification {
   category: ToolCategory

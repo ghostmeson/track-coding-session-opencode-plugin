@@ -28,6 +28,22 @@ describe("native notifications", () => {
     expect(buildNotification(alert, "win32")).toBeNull()
   })
 
+  test("rings the terminal bell when the runner fails or the platform is unsupported", async () => {
+    const original = process.stdout.write
+    let output = ""
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      output += String(chunk)
+      return true
+    }) as typeof process.stdout.write
+    try {
+      expect(await notifyAlert(alert, async () => false, "darwin")).toBe(false)
+      expect(await notifyAlert(alert, async () => true, "win32")).toBe(false)
+      expect(output).toContain("\x07")
+    } finally {
+      process.stdout.write = original
+    }
+  })
+
   test("runs the command and reports success", async () => {
     const calls: Array<{ command: string; args: string[] }> = []
     const ok = await notifyAlert(

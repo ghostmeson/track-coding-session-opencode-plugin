@@ -104,6 +104,21 @@ describe("DashboardClient", () => {
     client.stop()
   })
 
+  test("ignores an out-of-order feed event", async () => {
+    const fake = fakeApi()
+    const feeds: FeedSnapshot[] = []
+    const client = new DashboardClient({
+      onFeed: (value) => feeds.push(value),
+      onAlert: () => {},
+      onStatus: () => {},
+      connect: async () => ({ api: fake.api, close: () => {} }),
+    })
+    await client.startOnce()
+    fake.listeners["feed.updated"]?.({ data: { feed: feed({ pin: "s1", revision: 0 }) } })
+    expect(feeds.at(-1)?.revision).toBe(1)
+    client.stop()
+  })
+
   test("a primary dashboard forwards alerts", async () => {
     const fake = fakeApi()
     const alerts: FeedAlert[] = []
@@ -129,9 +144,10 @@ describe("DashboardClient", () => {
 
   test("reports focus and resyncs on demand", async () => {
     const fake = fakeApi()
+    const feeds: FeedSnapshot[] = []
     const client = new DashboardClient({
       location: "/project",
-      onFeed: () => {},
+      onFeed: (value) => feeds.push(value),
       onAlert: () => {},
       onStatus: () => {},
       connect: async () => ({ api: fake.api, close: () => {} }),
@@ -139,8 +155,11 @@ describe("DashboardClient", () => {
     await client.startOnce()
     client.setFocus(true)
     expect(fake.focusCalls[0]).toMatchObject({ source: "dashboard", focused: true })
-    client.resync()
+    const state = fake.api.state
+    fake.api.state = async (input, options) => ({ ...(await state(input, options)), revision: 2 })
+    await client.resync()
     expect(fake.stateCalls()).toBe(2)
+    expect(feeds.at(-1)?.revision).toBe(2)
     client.stop()
   })
 

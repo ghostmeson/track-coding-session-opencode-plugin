@@ -83,9 +83,9 @@ export class DashboardClient {
     this.cleanup()
   }
 
-  resync(): void {
-    if (!this.api) return
-    void this.api
+  resync(): Promise<void> {
+    if (!this.api) return Promise.resolve()
+    return this.api
       .state({}, this.requestOptions())
       .then((feed) => this.applyFeed(feed, true))
       .catch(() => this.disconnect())

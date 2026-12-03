@@ -35,10 +35,8 @@ export interface MonitorDeps {
 }
 
 interface OpenTool {
-  id: string
   name: string
   input?: unknown
-  startedAt: number
 }
 
 interface OpenModelStep {
@@ -329,42 +327,14 @@ export class Monitor {
       case "session.tool.input.started": {
         const id = text(data.id)
         if (!id) return
-        const existing = this.openTools.get(id)
-        this.openTools.set(id, {
-          id,
-          name: text(data.name) || existing?.name || "tool",
-          input: existing?.input,
-          startedAt: existing?.startedAt ?? eventAt,
-        })
-        this.grouper.noteTool({
-          id,
-          name: this.openTools.get(id)!.name,
-          input: this.openTools.get(id)!.input,
-          at: eventAt,
-          delegated: sessionID !== this.pin?.sessionID,
-        })
-        this.commitSteps()
+        this.trackTool(id, eventAt, sessionID, { name: text(data.name) || undefined })
         return
       }
 
       case "session.tool.called": {
         const id = text(data.id)
         if (!id) return
-        const existing = this.openTools.get(id)
-        this.openTools.set(id, {
-          id,
-          name: existing?.name ?? "tool",
-          input: data.input,
-          startedAt: existing?.startedAt ?? eventAt,
-        })
-        this.grouper.noteTool({
-          id,
-          name: this.openTools.get(id)!.name,
-          input: this.openTools.get(id)!.input,
-          at: eventAt,
-          delegated: sessionID !== this.pin?.sessionID,
-        })
-        this.commitSteps()
+        this.trackTool(id, eventAt, sessionID, { input: data.input, hasInput: true })
         return
       }
 
@@ -458,6 +428,28 @@ export class Monitor {
       default:
         return
     }
+  }
+
+  private trackTool(
+    id: string,
+    at: number,
+    sessionID: string,
+    patch: { name?: string; input?: unknown; hasInput?: boolean },
+  ): void {
+    const existing = this.openTools.get(id)
+    const tool: OpenTool = {
+      name: patch.name || existing?.name || "tool",
+      input: patch.hasInput ? patch.input : existing?.input,
+    }
+    this.openTools.set(id, tool)
+    this.grouper.noteTool({
+      id,
+      name: tool.name,
+      input: tool.input,
+      at,
+      delegated: sessionID !== this.pin?.sessionID,
+    })
+    this.commitSteps()
   }
 
   private trackChild(data: Record<string, unknown>): void {

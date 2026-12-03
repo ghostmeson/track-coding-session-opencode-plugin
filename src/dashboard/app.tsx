@@ -105,7 +105,7 @@ export function App({ location, clientID, initialFeed }: AppProps) {
     if (key.pageDown) setScroll((value) => Math.max(0, value - visible))
     if (input === "g") setScroll(Math.max(0, feed.steps.length - visible))
     if (input === "G") setScroll(0)
-    if (input === "r") client.resync()
+    if (input === "r") void client.resync()
   })
 
   useEffect(() => {

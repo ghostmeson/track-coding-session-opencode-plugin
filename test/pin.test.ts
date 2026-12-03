@@ -53,6 +53,24 @@ describe("Monitor pin and presence", () => {
     expect(storage.values.get(PIN_KEY)).toMatchObject({ sessionID: "s1", location: "/project" })
   })
 
+  test("re-watching the same session preserves its timeline", async () => {
+    const { monitor } = makeMonitor()
+    await monitor.watch("s1", "/project")
+    monitor.handleEvent({
+      type: "session.tool.input.started",
+      data: { sessionID: "s1", id: "r1", name: "read" },
+      created: 1_000_001,
+    })
+    monitor.handleEvent({
+      type: "session.tool.called",
+      data: { sessionID: "s1", id: "r1", input: { filePath: "src/archive/a.ts" } },
+      created: 1_000_002,
+    })
+    expect(monitor.snapshot().steps).toHaveLength(1)
+    const snapshot = await monitor.watch("s1", "/project")
+    expect(snapshot.steps).toHaveLength(1)
+  })
+
   test("watching a second session retargets and clears the old feed", async () => {
     const { monitor } = makeMonitor({
       sessions: [
@@ -79,6 +97,24 @@ describe("Monitor pin and presence", () => {
   test("watching a missing session fails with SessionNotFoundError", async () => {
     const { monitor } = makeMonitor()
     await expect(monitor.watch("missing", "/project")).rejects.toBeInstanceOf(SessionNotFoundError)
+  })
+
+  test("a stored pin restores the session on load", async () => {
+    const clock = createClock()
+    const storage = memoryStorage()
+    storage.values.set(PIN_KEY, { sessionID: "s1", location: "/project", pinnedAt: 1 })
+    const monitor = new Monitor({
+      session: sessionReader([{ id: "s1", title: "Build archive" }]),
+      storage,
+      config: defaultConfig,
+      now: () => clock.now(),
+    })
+    const snapshot = await monitor.load()
+    expect(snapshot.pin).toBe("s1")
+    expect(snapshot.location).toBe("/project")
+    expect(snapshot.session?.title).toBe("Build archive")
+    expect(snapshot.status).toBe("idle")
+    expect(snapshot.revision).toBeGreaterThan(0)
   })
 
   test("a missing session on load keeps the pin and marks ended", async () => {

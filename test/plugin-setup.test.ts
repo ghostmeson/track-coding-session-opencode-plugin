@@ -60,12 +60,19 @@ describe("server plugin wiring", () => {
     const fake = fakeContext()
     const cleanup = await plugin.setup(fake.context as never)
     expect(fake.handlers.watch).toBeFunction()
-    const snapshot = await fake.handlers.watch?.(
-      { sessionID: "s1", location: "/project" },
-      { signal: new AbortController().signal, error: () => ({ type: "error" }) },
-    )
+    const call = { signal: new AbortController().signal, error: () => ({ type: "error" }) }
+    const snapshot = await fake.handlers.watch?.({ sessionID: "s1", location: "/project" }, call)
     expect(snapshot).toMatchObject({ pin: "s1", location: "/project", status: "idle" })
     expect(fake.emitted.some((event) => event.name === "feed.updated")).toBe(true)
+
+    expect(await fake.handlers.attach?.({ clientID: "dashboard" }, call)).toEqual({ primary: true })
+    expect(await fake.handlers.focus?.({ source: "session", sessionID: "s1", focused: true }, call)).toEqual({})
+    expect(await fake.handlers.heartbeat?.({ clientID: "dashboard" }, call)).toEqual({})
+    expect(await fake.handlers.detach?.({ clientID: "dashboard" }, call)).toEqual({})
+    expect(await fake.handlers.state?.({}, call)).toMatchObject({ pin: "s1", dashboardAttached: false })
+    expect(await fake.handlers.unwatch?.({}, call)).toEqual({})
+    expect(await fake.handlers.state?.({}, call)).toMatchObject({ pin: null })
+
     await cleanup?.()
     expect(fake.aborted()).toBe(true)
   })

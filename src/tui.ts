@@ -21,8 +21,9 @@ export default Plugin.define({
       const route = context.ui.router.current()
       return route.type === "session" ? route.sessionID : null
     }
+    const launch = typeof context.options.launch === "function" ? (context.options.launch as typeof launchDashboard) : launchDashboard
     const openDashboard = (directory: string) => {
-      const result = launchDashboard({
+      const result = launch({
         dashboardPath,
         location: directory,
         clientID: globalThis.crypto.randomUUID(),

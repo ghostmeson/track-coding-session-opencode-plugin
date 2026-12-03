@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process"
+import { appleScriptString } from "../applescript.ts"
 import type { FeedAlert } from "../rpc.ts"
 
 export interface NotificationCommand {
@@ -7,10 +8,6 @@ export interface NotificationCommand {
 }
 
 export type NotificationRunner = (command: string, args: string[]) => Promise<boolean>
-
-function appleScriptString(value: string): string {
-  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
-}
 
 export function buildNotification(
   alert: FeedAlert,

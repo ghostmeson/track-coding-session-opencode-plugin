@@ -1,5 +1,7 @@
 import { Rpc } from "@opencode/plugin/rpc"
 
+export type ToolCategory = "read" | "search" | "edit" | "command" | "delegate" | "skill" | "plan" | "other"
+
 export type FeedStatus = "idle" | "working" | "waiting" | "stalled" | "looping" | "ended" | "disconnected"
 
 export type AlertState = "waiting" | "stalled" | "looping"
@@ -7,7 +9,7 @@ export type AlertState = "waiting" | "stalled" | "looping"
 export interface FeedStep {
   id: string
   at: number
-  category: string
+  category: ToolCategory
   label: string
   hint: string
   outcome: string
@@ -54,7 +56,7 @@ const stepSchema = {
   properties: {
     id: { type: "string" },
     at: { type: "number" },
-    category: { type: "string" },
+    category: { type: "string", enum: ["read", "search", "edit", "command", "delegate", "skill", "plan", "other"] },
     label: { type: "string" },
     hint: { type: "string" },
     outcome: { type: "string" },

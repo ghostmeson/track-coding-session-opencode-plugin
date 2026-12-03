@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process"
+import { appleScriptString } from "./applescript.ts"
 
 export interface LaunchOptions {
   dashboardPath: string
@@ -17,10 +18,6 @@ export interface LaunchResult {
 
 function quote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`
-}
-
-function appleScript(value: string): string {
-  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
 }
 
 export function shellCommand(options: LaunchOptions): string {
@@ -45,13 +42,13 @@ export function launchCommand(
     if (term === "iTerm.app") {
       return {
         command: "osascript",
-        args: ["-e", `tell application "iTerm" to create window with default profile command ${appleScript(command)}`],
+        args: ["-e", `tell application "iTerm" to create window with default profile command ${appleScriptString(command)}`],
       }
     }
     if (!term || term === "Apple_Terminal") {
       return {
         command: "osascript",
-        args: ["-e", `tell application "Terminal" to do script ${appleScript(command)}`],
+        args: ["-e", `tell application "Terminal" to do script ${appleScriptString(command)}`],
       }
     }
     return null
