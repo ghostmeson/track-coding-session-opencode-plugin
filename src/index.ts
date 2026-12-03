@@ -2,7 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./config.ts"
 import { Monitor, SessionNotFoundError, type MonitorEvent } from "./monitor/observer.ts"
 import type { PinStorage } from "./monitor/pin.ts"
-import { MonitorRpc, type FeedAlert, type FeedSnapshot } from "./rpc.ts"
+import { MonitorRpc, type ClientIDInput, type FeedAlert, type FeedSnapshot, type FocusInput } from "./rpc.ts"
 
 export default Plugin.define({
   id: "session-monitor",
@@ -10,12 +10,13 @@ export default Plugin.define({
     const config = parseOptions(ctx.options)
     const storage: PinStorage = {
       get: (key) => ctx.storage.get(key),
-      set: (key, value) => ctx.storage.set(key, value as never),
+      set: (key, value) => ctx.storage.set(key, { ...value }),
       remove: (key) => ctx.storage.remove(key),
     }
 
     let emitFeed: (feed: FeedSnapshot) => void = () => {}
     let emitAlert: (alert: FeedAlert) => void = () => {}
+    let disposed = false
 
     const monitor = new Monitor({
       session: ctx.session,
@@ -53,32 +54,31 @@ export default Plugin.define({
       },
       state: async () => monitor.snapshot(),
       focus: async (input) => {
-        monitor.focus(
-          input as {
-            source: "session" | "dashboard"
-            sessionID?: string | null
-            focused: boolean
-            clientID?: string | null
-          },
-        )
+        monitor.focus(input as FocusInput)
         return {}
       },
-      attach: async (input) => monitor.attach((input as { clientID: string }).clientID),
+      attach: async (input) => monitor.attach((input as ClientIDInput).clientID),
       heartbeat: async (input) => {
-        monitor.heartbeat((input as { clientID: string }).clientID)
+        monitor.heartbeat((input as ClientIDInput).clientID)
         return {}
       },
       detach: async (input) => {
-        monitor.detach((input as { clientID: string }).clientID)
+        monitor.detach((input as ClientIDInput).clientID)
         return {}
       },
     })
 
     emitFeed = (feed) => {
-      void registration.events.emit("feed.updated", { feed })
+      if (disposed) return
+      void registration.events
+        .emit("feed.updated", { feed })
+        .catch((error) => console.error("[session-monitor] feed emit failed", error))
     }
     emitAlert = (alert) => {
-      void registration.events.emit("alert", { alert })
+      if (disposed) return
+      void registration.events
+        .emit("alert", { alert })
+        .catch((error) => console.error("[session-monitor] alert emit failed", error))
     }
 
     await monitor.load()
@@ -86,9 +86,11 @@ export default Plugin.define({
 
     const abort = new AbortController()
     void (async () => {
+      let backoff = 1_000
       while (!abort.signal.aborted) {
         try {
           for await (const event of ctx.event.subscribe({ signal: abort.signal })) {
+            backoff = 1_000
             monitor.handleEvent(event as unknown as MonitorEvent)
           }
         } catch (error) {
@@ -96,11 +98,14 @@ export default Plugin.define({
           console.error("[session-monitor] event stream failed", error)
         }
         if (abort.signal.aborted) return
-        await new Promise((resolve) => setTimeout(resolve, 1_000))
+        monitor.reconcileAfterDisconnect()
+        await new Promise((resolve) => setTimeout(resolve, backoff))
+        backoff = Math.min(backoff * 2, 10_000)
       }
     })()
 
     return async () => {
+      disposed = true
       abort.abort()
       monitor.stop()
       await registration.dispose()

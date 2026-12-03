@@ -1,4 +1,4 @@
-import type { FeedAlert, FeedSnapshot, FeedStatus } from "../rpc.ts"
+import type { FeedAlert, FeedSnapshot, FeedStatus, FocusInput } from "../rpc.ts"
 import type { MonitorConfig } from "../config.ts"
 import { evaluateAttention, FailureTracker, failureSignature, type AttentionResult } from "./attention.ts"
 import { emptyFeed } from "./feed.ts"
@@ -37,6 +37,7 @@ export interface MonitorDeps {
 interface OpenTool {
   name: string
   input?: unknown
+  sessionID: string
 }
 
 interface PendingPermission {
@@ -102,14 +103,14 @@ export class Monitor {
   private dashboardFocus = new Map<string, boolean>()
   private watchedSessions = new Set<string>()
   private openTools = new Map<string, OpenTool>()
-  private openModelStep = false
-  private pendingPermission: PendingPermission | null = null
-  private pendingForm: PendingForm | null = null
+  private openModelSteps = new Set<string>()
+  private pendingPermissions = new Map<string, PendingPermission>()
+  private pendingForms = new Map<string, PendingForm>()
   private lastAssistantLine = ""
   private lastEventAt = 0
   private lastExecution: "started" | "succeeded" | "failed" | "interrupted" | null = null
   private lastError = ""
-  private busy = false
+  private busySessions = new Set<string>()
   private turnEnded = false
   private retryAttempt = 0
   private feedTimer: ReturnType<typeof setTimeout> | null = null
@@ -202,15 +203,27 @@ export class Monitor {
     this.emitFeed()
   }
 
+  reconcileAfterDisconnect(): void {
+    this.openTools.clear()
+    this.openModelSteps.clear()
+    this.busySessions.clear()
+    this.pendingPermissions.clear()
+    this.pendingForms.clear()
+    this.retryAttempt = 0
+    this.turnEnded = false
+    this.lastExecution = null
+    this.recompute()
+  }
+
   private resetObservation(): void {
     this.openTools.clear()
-    this.openModelStep = false
-    this.pendingPermission = null
-    this.pendingForm = null
+    this.openModelSteps.clear()
+    this.pendingPermissions.clear()
+    this.pendingForms.clear()
     this.lastAssistantLine = ""
     this.lastExecution = null
     this.lastError = ""
-    this.busy = false
+    this.busySessions.clear()
     this.turnEnded = false
     this.retryAttempt = 0
     this.lastEventAt = 0
@@ -263,13 +276,15 @@ export class Monitor {
         const status = record(data.status)
         const type = text(status.type)
         if (type === "busy") {
-          this.busy = true
-          this.turnEnded = false
-          this.retryAttempt = 0
+          this.busySessions.add(sessionID)
+          if (sessionID === this.pin?.sessionID) {
+            this.turnEnded = false
+            this.retryAttempt = 0
+          }
         } else if (type === "idle") {
-          this.busy = false
+          this.busySessions.delete(sessionID)
         } else if (type === "retry") {
-          this.busy = true
+          this.busySessions.add(sessionID)
           this.retryAttempt = number(status.attempt) ?? 0
         }
         this.recompute()
@@ -277,42 +292,50 @@ export class Monitor {
       }
 
       case "session.execution.started":
-        this.lastExecution = "started"
-        this.turnEnded = false
-        this.busy = true
-        this.lastError = ""
-        this.retryAttempt = 0
-        this.openModelStep = false
-        this.failures.success()
+        this.busySessions.add(sessionID)
+        this.openModelSteps.delete(sessionID)
+        if (sessionID === this.pin?.sessionID) {
+          this.lastExecution = "started"
+          this.turnEnded = false
+          this.lastError = ""
+          this.retryAttempt = 0
+          this.failures.success()
+        }
         this.commitSteps(true)
         return
 
       case "session.execution.succeeded":
-        this.lastExecution = "succeeded"
-        this.turnEnded = true
-        this.busy = false
-        this.openTools.clear()
-        this.openModelStep = false
-        this.failures.success()
+        this.busySessions.delete(sessionID)
+        this.clearSessionTools(sessionID)
+        this.openModelSteps.delete(sessionID)
+        if (sessionID === this.pin?.sessionID) {
+          this.lastExecution = "succeeded"
+          this.turnEnded = true
+          this.failures.success()
+        }
         this.commitSteps(true)
         return
 
       case "session.execution.failed":
-        this.lastExecution = "failed"
-        this.turnEnded = true
-        this.busy = false
-        this.lastError = errorLine(data.error)
-        this.openTools.clear()
-        this.openModelStep = false
+        this.busySessions.delete(sessionID)
+        this.clearSessionTools(sessionID)
+        this.openModelSteps.delete(sessionID)
+        if (sessionID === this.pin?.sessionID) {
+          this.lastExecution = "failed"
+          this.turnEnded = true
+          this.lastError = errorLine(data.error)
+        }
         this.commitSteps(true)
         return
 
       case "session.execution.interrupted":
-        this.lastExecution = "interrupted"
-        this.turnEnded = true
-        this.busy = false
-        this.openTools.clear()
-        this.openModelStep = false
+        this.busySessions.delete(sessionID)
+        this.clearSessionTools(sessionID)
+        this.openModelSteps.delete(sessionID)
+        if (sessionID === this.pin?.sessionID) {
+          this.lastExecution = "interrupted"
+          this.turnEnded = true
+        }
         this.commitSteps(true)
         return
 
@@ -348,14 +371,16 @@ export class Monitor {
       }
 
       case "session.step.started":
-        this.openModelStep = true
+        this.openModelSteps.add(sessionID)
         this.recompute()
         return
 
       case "session.step.ended":
       case "session.step.failed":
-        this.openModelStep = false
-        if (event.type === "session.step.failed") this.lastError = errorLine(data.error)
+        this.openModelSteps.delete(sessionID)
+        if (event.type === "session.step.failed" && sessionID === this.pin?.sessionID) {
+          this.lastError = errorLine(data.error)
+        }
         if (Array.isArray(data.files)) {
           this.grouper.noteFiles(
             data.files.filter((item): item is string => typeof item === "string"),
@@ -378,36 +403,39 @@ export class Monitor {
         if (this.feed.status === "stalled") this.recompute(false)
         return
 
-      case "permission.asked":
-        this.pendingPermission = {
-          action: text(data.action),
-          resources: Array.isArray(data.resources) ? data.resources.filter((item): item is string => typeof item === "string") : [],
+      case "permission.asked": {
+        const id = text(data.id)
+        if (id) {
+          this.pendingPermissions.set(id, {
+            action: text(data.action),
+            resources: Array.isArray(data.resources) ? data.resources.filter((item): item is string => typeof item === "string") : [],
+          })
         }
         this.recompute()
         return
+      }
 
       case "permission.replied":
-        this.pendingPermission = null
+        this.pendingPermissions.delete(text(data.requestID))
         this.recompute()
         return
 
       case "form.created": {
         const form = record(data.form)
-        this.pendingForm = {
-          title: text(form.title) || "Input requested",
-        }
+        const id = text(form.id)
+        if (id) this.pendingForms.set(id, { title: text(form.title) || "Input requested" })
         this.recompute()
         return
       }
 
       case "form.replied":
       case "form.cancelled":
-        this.pendingForm = null
+        this.pendingForms.delete(text(data.id))
         this.recompute()
         return
 
       case "session.idle":
-        this.busy = false
+        this.busySessions.delete(sessionID)
         this.recompute()
         return
 
@@ -426,6 +454,7 @@ export class Monitor {
     const tool: OpenTool = {
       name: patch.name || existing?.name || "tool",
       input: patch.hasInput ? patch.input : existing?.input,
+      sessionID,
     }
     this.openTools.set(id, tool)
     this.grouper.noteTool({
@@ -436,6 +465,12 @@ export class Monitor {
       delegated: sessionID !== this.pin?.sessionID,
     })
     this.commitSteps()
+  }
+
+  private clearSessionTools(sessionID: string): void {
+    for (const [id, tool] of this.openTools) {
+      if (tool.sessionID === sessionID) this.openTools.delete(id)
+    }
   }
 
   private trackChild(data: Record<string, unknown>): void {
@@ -490,11 +525,13 @@ export class Monitor {
   }
 
   private summary(status: FeedStatus): string {
-    if (this.pendingPermission) {
-      const resource = this.pendingPermission.resources[0] ?? ""
-      return oneLine(`Permission: ${this.pendingPermission.action} ${resource}`)
+    const permission = this.pendingPermissions.values().next().value
+    if (permission) {
+      const resource = permission.resources[0] ?? ""
+      return oneLine(`Permission: ${permission.action} ${resource}`)
     }
-    if (this.pendingForm) return oneLine(`Form: ${this.pendingForm.title}`)
+    const form = this.pendingForms.values().next().value
+    if (form) return oneLine(`Form: ${form.title}`)
     if (status === "stalled") {
       const minutes = Math.max(1, Math.ceil((this.lastAttention?.stalledForMs ?? 0) / 60_000))
       return oneLine(`No activity for ${minutes}m; last step: ${this.lastStepLabel()}`)
@@ -520,11 +557,11 @@ export class Monitor {
   private deriveStatus(): FeedStatus {
     const result = evaluateAttention({
       ended: this.feed.status === "ended",
-      pending: Boolean(this.pendingPermission || this.pendingForm),
-      busy: this.busy,
+      pending: this.pendingPermissions.size > 0 || this.pendingForms.size > 0,
+      busy: this.busySessions.size > 0,
       turnEnded: this.turnEnded,
       openToolCount: this.openTools.size,
-      hasOpenModelStep: this.openModelStep,
+      hasOpenModelStep: this.openModelSteps.size > 0,
       lastEventAt: this.lastEventAt,
       now: this.now(),
       stallThresholdMs: this.config.stallThresholdMs,
@@ -622,12 +659,7 @@ export class Monitor {
     this.onAlert(alert)
   }
 
-  focus(input: {
-    source: "session" | "dashboard"
-    sessionID?: string | null
-    focused: boolean
-    clientID?: string | null
-  }): void {
+  focus(input: FocusInput): void {
     if (input.source === "session") {
       this.activeSessionID = input.sessionID ?? null
       this.sessionFocused = input.focused
@@ -658,7 +690,11 @@ export class Monitor {
 
   heartbeat(clientID: string): void {
     const entry = this.presence.get(clientID)
-    if (entry) entry.lastSeen = this.now()
+    if (entry) {
+      entry.lastSeen = this.now()
+      return
+    }
+    this.attach(clientID)
   }
 
   detach(clientID: string): void {

@@ -1,6 +1,6 @@
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/service"
-import { MonitorRpc, type FeedAlert, type FeedSnapshot } from "../rpc.ts"
+import { MonitorRpc, type FeedAlert, type FeedSnapshot, type FocusInput } from "../rpc.ts"
 
 export type DashboardConnection = "live" | "disconnected"
 
@@ -13,15 +13,7 @@ export interface MonitorApi {
   attach(input: { clientID: string }, options?: RequestOptions): Promise<{ primary: boolean }>
   heartbeat(input: { clientID: string }, options?: RequestOptions): Promise<void>
   detach(input: { clientID: string }, options?: RequestOptions): Promise<void>
-  focus(
-    input: {
-      source: "session" | "dashboard"
-      sessionID?: string | null
-      focused: boolean
-      clientID?: string | null
-    },
-    options?: RequestOptions,
-  ): Promise<void>
+  focus(input: FocusInput, options?: RequestOptions): Promise<void>
   events: {
     on(name: "feed.updated", listener: (event: { data: { feed: FeedSnapshot } }) => void): () => void
     on(name: "alert", listener: (event: { data: { alert: FeedAlert } }) => void): () => void
@@ -220,6 +212,9 @@ export class DashboardClient {
   private applyFeed(feed: FeedSnapshot, force = false): void {
     if (!force && feed.revision < this.revision) return
     this.revision = feed.revision
+    if (feed.dashboardAttached && feed.primaryClientID) {
+      this.primary = feed.primaryClientID === this.clientID
+    }
     this.options.onFeed(feed)
   }
 }

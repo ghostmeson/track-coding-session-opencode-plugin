@@ -8,7 +8,7 @@ export interface LaunchOptions {
   bunPath?: string
   platform?: NodeJS.Platform
   termProgram?: string
-  run?: (command: string, args: string[]) => boolean
+  run?: (command: string, args: string[]) => boolean | Promise<boolean>
 }
 
 export interface LaunchResult {
@@ -24,6 +24,7 @@ export function shellCommand(options: LaunchOptions): string {
   const bun = options.bunPath ?? process.env.OPENCODE_BUN_PATH ?? process.execPath
   return [
     `cd ${quote(options.location)}`,
+    "&&",
     `OPENCODE_MONITOR_LOCATION=${quote(options.location)}`,
     `OPENCODE_MONITOR_CLIENT_ID=${quote(options.clientID)}`,
     quote(bun),
@@ -61,23 +62,34 @@ export function launchCommand(
   return null
 }
 
-export function launchDashboard(options: LaunchOptions): LaunchResult {
+export async function launchDashboard(options: LaunchOptions): Promise<LaunchResult> {
   const command = shellCommand(options)
   const launch = launchCommand(options, command)
   if (!launch) return { launched: false, command }
 
   const run =
     options.run ??
-    ((executable: string, args: string[]) => {
-      try {
-        const child = spawn(executable, args, { detached: true, stdio: "ignore" })
-        child.on("error", () => {})
-        child.unref()
-        return true
-      } catch {
-        return false
-      }
-    })
+    ((executable: string, args: string[]) =>
+      new Promise<boolean>((resolve) => {
+        let settled = false
+        let timer: ReturnType<typeof setTimeout> | null = null
+        const finish = (ok: boolean) => {
+          if (settled) return
+          settled = true
+          if (timer) clearTimeout(timer)
+          resolve(ok)
+        }
 
-  return { launched: run(launch.command, launch.args), command }
+        try {
+          const child = spawn(executable, args, { detached: true, stdio: "ignore" })
+          child.once("error", () => finish(false))
+          child.once("exit", (code) => finish(code === 0))
+          child.unref()
+          timer = setTimeout(() => finish(true), 3_000)
+        } catch {
+          finish(false)
+        }
+      }))
+
+  return { launched: await run(launch.command, launch.args), command }
 }

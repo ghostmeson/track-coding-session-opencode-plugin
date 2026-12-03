@@ -100,7 +100,7 @@ export function formatFeed(feed: FeedSnapshot, options: DashboardOptions): Dashb
     ? "Waiting for a pinned session · q quit"
     : options.connection === "disconnected"
       ? "Reconnecting... · q quit"
-      : `updated ${formatElapsed(Math.max(0, options.now - feed.updatedAt))} ago · q quit · ↑/↓ scroll`
+      : `live · updated ${formatElapsed(Math.max(0, options.now - feed.updatedAt))} ago · q quit · ↑/↓ scroll`
 
   return {
     header: truncate(header, width),

@@ -353,6 +353,28 @@ describe("Monitor event ingestion", () => {
     expect(monitor.snapshot().headline).toBe("Fix imports")
   })
 
+  test("a child session finishing does not end the pinned turn", async () => {
+    const { monitor } = await setup({
+      sessions: [
+        { id: "s1", title: "Build archive" },
+        { id: "child", title: "Child task" },
+      ],
+    })
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    monitor.handleEvent(event("session.execution.started", { sessionID: "child" }))
+    monitor.handleEvent(event("session.execution.succeeded", { sessionID: "child" }))
+    expect(monitor.snapshot().status).toBe("working")
+  })
+
+  test("a reconnect clears stale in-flight work", async () => {
+    const { monitor } = await setup()
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    monitor.handleEvent(event("session.tool.input.started", { sessionID: "s1", id: "t1", name: "bash" }))
+    expect(monitor.snapshot().status).toBe("working")
+    monitor.reconcileAfterDisconnect()
+    expect(monitor.snapshot().status).toBe("idle")
+  })
+
   test("feed emissions are throttled until the timer fires", async () => {
     let feeds = 0
     const { monitor } = await setup({ onFeed: () => feeds++ })

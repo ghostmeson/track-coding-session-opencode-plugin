@@ -152,6 +152,16 @@ describe("Monitor pin and presence", () => {
     expect(monitor.snapshot().dashboardAttached).toBe(false)
   })
 
+  test("a heartbeat re-registers an expired dashboard lease", async () => {
+    const { monitor, clock } = makeMonitor()
+    monitor.attach("a")
+    clock.advance(31_000)
+    expect(monitor.snapshot().dashboardAttached).toBe(false)
+    monitor.heartbeat("a")
+    expect(monitor.snapshot().dashboardAttached).toBe(true)
+    expect(monitor.snapshot().primaryClientID).toBe("a")
+  })
+
   test("focus requires a positive signal from the watched route or dashboard", async () => {
     const { monitor } = makeMonitor()
     await monitor.watch("s1", "/project")

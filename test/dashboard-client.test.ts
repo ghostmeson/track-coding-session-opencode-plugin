@@ -142,6 +142,40 @@ describe("DashboardClient", () => {
     client.stop()
   })
 
+  test("a surviving dashboard becomes primary when the feed says so", async () => {
+    const fake = fakeApi()
+    const alerts: FeedAlert[] = []
+    const client = new DashboardClient({
+      clientID: "dashboard-2",
+      onFeed: () => {},
+      onAlert: (alert) => alerts.push(alert),
+      onStatus: () => {},
+      connect: async () => ({ api: fake.api, close: () => {} }),
+    })
+    await client.startOnce()
+    fake.listeners["feed.updated"]?.({
+      data: {
+        feed: feed({
+          pin: "s1",
+          revision: 2,
+          dashboardAttached: true,
+          primaryClientID: "dashboard-2",
+        }),
+      },
+    })
+    const alert: FeedAlert = {
+      id: "a1",
+      state: "waiting",
+      title: "Build archive — waiting",
+      body: "Permission requested",
+      sessionLabel: "Build archive",
+      at: 1,
+    }
+    fake.listeners["alert"]?.({ data: { alert } })
+    expect(alerts).toEqual([alert])
+    client.stop()
+  })
+
   test("reports focus and resyncs on demand", async () => {
     const fake = fakeApi()
     const feeds: FeedSnapshot[] = []

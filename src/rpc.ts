@@ -6,6 +6,17 @@ export type FeedStatus = "idle" | "working" | "waiting" | "stalled" | "looping" 
 
 export type AlertState = "waiting" | "stalled" | "looping"
 
+export interface FocusInput {
+  source: "session" | "dashboard"
+  sessionID?: string | null
+  focused: boolean
+  clientID?: string | null
+}
+
+export interface ClientIDInput {
+  clientID: string
+}
+
 export interface FeedStep {
   id: string
   at: number

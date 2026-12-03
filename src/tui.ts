@@ -22,8 +22,8 @@ export default Plugin.define({
       return route.type === "session" ? route.sessionID : null
     }
     const launch = typeof context.options.launch === "function" ? (context.options.launch as typeof launchDashboard) : launchDashboard
-    const openDashboard = (directory: string) => {
-      const result = launch({
+    const openDashboard = async (directory: string) => {
+      const result = await launch({
         dashboardPath,
         location: directory,
         clientID: globalThis.crypto.randomUUID(),
@@ -61,7 +61,7 @@ export default Plugin.define({
                 toast("The monitor is already open; the dashboard was retargeted.", "info")
                 return
               }
-              openDashboard(snapshot.location ?? ref.directory)
+              await openDashboard(snapshot.location ?? ref.directory)
             } catch {
               toast("Could not start the monitor. Check the OpenCode log for details.", "error")
             }
@@ -85,7 +85,7 @@ export default Plugin.define({
                 toast("The monitor is already open.", "info")
                 return
               }
-              openDashboard(snapshot.location ?? ref.directory)
+              await openDashboard(snapshot.location ?? ref.directory)
             } catch {
               toast("Could not reach the monitor. Check the OpenCode log for details.", "error")
             }
@@ -131,8 +131,14 @@ export default Plugin.define({
           const sessionID = currentSession()
           const key = `${sessionID ?? ""}:${focused}`
           if (key === lastFocusKey) return
-          lastFocusKey = key
-          return monitor.focus({ source: "session", sessionID, focused }, { location: ref })
+          return monitor
+            .focus({ source: "session", sessionID, focused }, { location: ref })
+            .then(() => {
+              lastFocusKey = key
+            })
+            .catch(() => {
+              lastFocusKey = ""
+            })
         })
         .catch(() => {})
         .finally(() => {
@@ -143,12 +149,14 @@ export default Plugin.define({
     return () => {
       stopped = true
       clearInterval(timer)
-      void monitor
-        .focus(
-          { source: "session", sessionID: currentSession(), focused: false },
-          { location: location() },
-        )
-        .catch(() => {})
+      try {
+        void monitor
+          .focus(
+            { source: "session", sessionID: currentSession(), focused: false },
+            { location: location() },
+          )
+          .catch(() => {})
+      } catch {}
     }
   },
 })

@@ -8,7 +8,7 @@ export interface PinRecord {
 
 export interface PinStorage {
   get(key: string): Promise<unknown>
-  set(key: string, value: unknown): Promise<void>
+  set(key: string, value: PinRecord): Promise<void>
   remove(key: string): Promise<void>
 }
 

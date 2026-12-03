@@ -20,6 +20,14 @@ describe("dashboard launcher", () => {
     expect(command).toContain("'/project/src/dashboard/main.tsx'")
   })
 
+  test("cd runs before the dashboard command", () => {
+    const location = process.cwd()
+    const command = shellCommand({ ...base, location, bunPath: "/bin/pwd", dashboardPath: "-L" })
+    const result = Bun.spawnSync(["sh", "-c", command], { stdout: "pipe", stderr: "pipe" })
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout.toString().trim()).toBe(location)
+  })
+
   test("escapes single quotes in shell arguments", () => {
     const command = shellCommand({ ...base, location: "/project's dir" })
     expect(command).toContain("'/project'\\''s dir'")
@@ -33,16 +41,16 @@ describe("dashboard launcher", () => {
     expect(iterm?.args.join(" ")).toContain('tell application "iTerm" to create window')
   })
 
-  test("falls back for an unsupported terminal and returns the shell command", () => {
+  test("falls back for an unsupported terminal and returns the shell command", async () => {
     expect(launchCommand({ ...base, termProgram: "WezTerm" })).toBeNull()
-    const result = launchDashboard({ ...base, termProgram: "WezTerm" })
+    const result = await launchDashboard({ ...base, termProgram: "WezTerm" })
     expect(result.launched).toBe(false)
     expect(result.command).toContain("OPENCODE_MONITOR_CLIENT_ID='client-1'")
   })
 
-  test("runs the built command through the injected runner", () => {
+  test("runs the built command through the injected runner", async () => {
     const calls: Array<{ command: string; args: string[] }> = []
-    const result = launchDashboard({
+    const result = await launchDashboard({
       ...base,
       run: (command, args) => {
         calls.push({ command, args })
