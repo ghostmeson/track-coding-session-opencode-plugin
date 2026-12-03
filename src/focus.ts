@@ -6,16 +6,16 @@ export interface FocusProbeOptions {
   run?: (command: string, args: string[]) => Promise<string>
 }
 
-const appNames: Record<string, string> = {
-  Apple_Terminal: "Terminal",
-  "iTerm.app": "iTerm",
-  WezTerm: "WezTerm",
-  vscode: "Code",
-  ghostty: "Ghostty",
-  kitty: "kitty",
-  Alacritty: "Alacritty",
-  Hyper: "Hyper",
-  Tabby: "Tabby",
+const appNames: Record<string, string[]> = {
+  Apple_Terminal: ["Terminal"],
+  "iTerm.app": ["iTerm", "iTerm2"],
+  WezTerm: ["WezTerm"],
+  vscode: ["Code", "Visual Studio Code"],
+  ghostty: ["Ghostty"],
+  kitty: ["kitty"],
+  Alacritty: ["Alacritty"],
+  Hyper: ["Hyper"],
+  Tabby: ["Tabby"],
 }
 
 function runOsascript(command: string, args: string[]): Promise<string> {
@@ -38,7 +38,8 @@ export async function terminalIsFrontmost(options: FocusProbeOptions = {}): Prom
       "-e",
       'tell application "System Events" to get name of first application process whose frontmost is true',
     ])
-    return output.toLowerCase().includes(expected.toLowerCase())
+    const frontmost = output.trim().toLowerCase()
+    return expected.some((name) => frontmost === name.toLowerCase())
   } catch {
     return false
   }

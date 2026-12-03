@@ -102,6 +102,7 @@ export class Monitor {
   private sessionFocused = false
   private dashboardFocus = new Map<string, boolean>()
   private watchedSessions = new Set<string>()
+  private readonly parents = new Map<string, string>()
   private openTools = new Map<string, OpenTool>()
   private openModelSteps = new Set<string>()
   private pendingPermissions = new Map<string, PendingPermission>()
@@ -139,6 +140,7 @@ export class Monitor {
 
     this.pin = pin
     this.watchedSessions = new Set([pin.sessionID])
+    this.adoptKnownChildren()
     this.headlines.reset()
     this.feed = {
       ...emptyFeed(this.now()),
@@ -173,6 +175,7 @@ export class Monitor {
     this.pin = { sessionID, location, pinnedAt: this.now() }
     await savePin(this.storage, this.pin)
     this.watchedSessions = new Set([sessionID])
+    this.adoptKnownChildren()
 
     if (!sameTarget) {
       this.feed = {
@@ -247,6 +250,7 @@ export class Monitor {
       const sessionID = text(data.sessionID)
       if (!this.watchedSessions.has(sessionID)) return
       this.watchedSessions.delete(sessionID)
+      this.parents.delete(sessionID)
       if (this.pin?.sessionID === sessionID) {
         this.grouper.flush()
         this.feed.steps = this.grouper.getSteps()
@@ -477,11 +481,34 @@ export class Monitor {
     const parentID = text(data.parentID)
     const sessionID = text(data.sessionID)
     if (!parentID || !sessionID) return
-    if (this.watchedSessions.has(parentID)) {
-      this.watchedSessions.add(sessionID)
-      if (this.watchedSessions.size > 500) {
-        const oldest = this.watchedSessions.values().next().value
-        if (oldest && oldest !== this.pin?.sessionID) this.watchedSessions.delete(oldest)
+    this.parents.set(sessionID, parentID)
+    if (this.isWatched(sessionID)) this.addWatched(sessionID)
+  }
+
+  private adoptKnownChildren(): void {
+    for (const sessionID of this.parents.keys()) {
+      if (this.isWatched(sessionID)) this.addWatched(sessionID)
+    }
+  }
+
+  private isWatched(sessionID: string): boolean {
+    let current: string | undefined = sessionID
+    const seen = new Set<string>()
+    while (current && !seen.has(current)) {
+      if (this.watchedSessions.has(current)) return true
+      seen.add(current)
+      current = this.parents.get(current)
+    }
+    return false
+  }
+
+  private addWatched(sessionID: string): void {
+    this.watchedSessions.add(sessionID)
+    if (this.watchedSessions.size <= 500) return
+    for (const id of this.watchedSessions) {
+      if (id !== this.pin?.sessionID) {
+        this.watchedSessions.delete(id)
+        return
       }
     }
   }
@@ -670,6 +697,7 @@ export class Monitor {
   }
 
   hasPositiveFocus(): boolean {
+    this.prunePresence()
     const sessionFocused =
       this.sessionFocused && this.activeSessionID !== null && this.activeSessionID === this.pin?.sessionID
     if (sessionFocused) return true

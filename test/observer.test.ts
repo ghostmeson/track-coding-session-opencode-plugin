@@ -232,6 +232,37 @@ describe("Monitor event ingestion", () => {
     expect(alerts).toEqual(["looping"])
   })
 
+  test("an expired dashboard lease stops suppressing alerts", async () => {
+    const alerts: string[] = []
+    const { monitor, clock } = await setup({ onAlert: (alert) => alerts.push(alert.state) })
+    monitor.attach("dashboard")
+    monitor.focus({ source: "dashboard", clientID: "dashboard", focused: true })
+    clock.advance(31_000)
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    monitor.handleEvent(
+      event("permission.asked", { sessionID: "s1", id: "p1", action: "delete", resources: ["src/archive"] }),
+    )
+    expect(alerts).toEqual(["waiting"])
+  })
+
+  test("a child created before the pin is adopted when the session is watched", async () => {
+    const { monitor } = await setup()
+    await monitor.unwatch()
+    monitor.handleEvent(event("session.created", { sessionID: "c1", parentID: "s1" }))
+    await monitor.watch("s1", "/project")
+    monitor.handleEvent(event("session.execution.started", { sessionID: "c1" }))
+    expect(monitor.snapshot().status).toBe("working")
+  })
+
+  test("the watched family stays bounded without dropping the pinned session", async () => {
+    const { monitor } = await setup()
+    for (let index = 0; index < 501; index++) {
+      monitor.handleEvent(event("session.created", { sessionID: `c${index}`, parentID: "s1" }))
+    }
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    expect(monitor.snapshot().status).toBe("working")
+  })
+
   test("a focused waiting transition does not alert and does not catch up later", async () => {
     const alerts: string[] = []
     const { monitor } = await setup({ onAlert: (alert) => alerts.push(alert.state) })

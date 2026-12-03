@@ -19,6 +19,23 @@ describe("terminal focus probe", () => {
     ).toBe(true)
   })
 
+  test("does not confuse Xcode with the VS Code terminal", async () => {
+    expect(
+      await terminalIsFrontmost({
+        platform: "darwin",
+        termProgram: "vscode",
+        run: async () => "Xcode\n",
+      }),
+    ).toBe(false)
+    expect(
+      await terminalIsFrontmost({
+        platform: "darwin",
+        termProgram: "vscode",
+        run: async () => "Code\n",
+      }),
+    ).toBe(true)
+  })
+
   test("returns false when another app is frontmost", async () => {
     expect(
       await terminalIsFrontmost({
