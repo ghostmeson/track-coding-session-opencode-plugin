@@ -3,7 +3,24 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "A pinned, read-only progress monitor for one OpenCode session.",
+  "description": "A pinned, read-only progress monitor for one OpenCode coding session.",
+  "author": "ghostmeson",
+  "homepage": "https://github.com/ghostmeson/track-coding-session-opencode-plugin#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ghostmeson/track-coding-session-opencode-plugin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ghostmeson/track-coding-session-opencode-plugin/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "session",
+    "monitor",
+    "tui",
+    "ink"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.ts",
