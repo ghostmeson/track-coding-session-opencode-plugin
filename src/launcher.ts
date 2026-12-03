@@ -36,10 +36,10 @@ export function shellCommand(options: LaunchOptions): string {
 
 export function launchCommand(
   options: LaunchOptions,
+  command = shellCommand(options),
 ): { command: string; args: string[] } | null {
   const platform = options.platform ?? process.platform
   const term = options.termProgram ?? process.env.TERM_PROGRAM ?? ""
-  const command = shellCommand(options)
 
   if (platform === "darwin") {
     if (term === "iTerm.app") {
@@ -66,7 +66,7 @@ export function launchCommand(
 
 export function launchDashboard(options: LaunchOptions): LaunchResult {
   const command = shellCommand(options)
-  const launch = launchCommand(options)
+  const launch = launchCommand(options, command)
   if (!launch) return { launched: false, command }
 
   const run =
@@ -74,6 +74,7 @@ export function launchDashboard(options: LaunchOptions): LaunchResult {
     ((executable: string, args: string[]) => {
       try {
         const child = spawn(executable, args, { detached: true, stdio: "ignore" })
+        child.on("error", () => {})
         child.unref()
         return true
       } catch {
