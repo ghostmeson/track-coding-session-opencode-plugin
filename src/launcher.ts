@@ -1,0 +1,85 @@
+import { spawn } from "node:child_process"
+
+export interface LaunchOptions {
+  dashboardPath: string
+  location: string
+  clientID: string
+  bunPath?: string
+  platform?: NodeJS.Platform
+  termProgram?: string
+  run?: (command: string, args: string[]) => boolean
+}
+
+export interface LaunchResult {
+  launched: boolean
+  command: string
+}
+
+function quote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+function appleScript(value: string): string {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
+}
+
+export function shellCommand(options: LaunchOptions): string {
+  const bun = options.bunPath ?? process.env.OPENCODE_BUN_PATH ?? process.execPath
+  return [
+    `cd ${quote(options.location)}`,
+    `OPENCODE_MONITOR_LOCATION=${quote(options.location)}`,
+    `OPENCODE_MONITOR_CLIENT_ID=${quote(options.clientID)}`,
+    quote(bun),
+    quote(options.dashboardPath),
+  ].join(" ")
+}
+
+export function launchCommand(
+  options: LaunchOptions,
+): { command: string; args: string[] } | null {
+  const platform = options.platform ?? process.platform
+  const term = options.termProgram ?? process.env.TERM_PROGRAM ?? ""
+  const command = shellCommand(options)
+
+  if (platform === "darwin") {
+    if (term === "iTerm.app") {
+      return {
+        command: "osascript",
+        args: ["-e", `tell application "iTerm" to create window with default profile command ${appleScript(command)}`],
+      }
+    }
+    if (!term || term === "Apple_Terminal") {
+      return {
+        command: "osascript",
+        args: ["-e", `tell application "Terminal" to do script ${appleScript(command)}`],
+      }
+    }
+    return null
+  }
+
+  if (platform === "linux") {
+    return { command: "x-terminal-emulator", args: ["-e", "sh", "-c", command] }
+  }
+
+  return null
+}
+
+export function launchDashboard(options: LaunchOptions): LaunchResult {
+  const command = shellCommand(options)
+  const launch = launchCommand(options)
+  if (!launch) return { launched: false, command }
+
+  const run =
+    options.run ??
+    ((executable: string, args: string[]) => {
+      try {
+        const child = spawn(executable, args, { detached: true, stdio: "ignore" })
+        child.unref()
+        return true
+      } catch {
+        return false
+      }
+    })
+
+  return { launched: run(launch.command, launch.args), command }
+}

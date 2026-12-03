@@ -26,7 +26,8 @@
     "@opencode/plugin": "latest",
     "ink": "latest",
     "picocolors": "latest",
-    "react": "latest"
+    "react": "latest",
+    "solid-js": "^2.0.4"
   },
   "devDependencies": {
     "@types/node": "latest",

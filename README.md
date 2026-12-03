@@ -48,7 +48,7 @@ Options are passed through the plugin entry:
     {
       "package": "/absolute/path/to/opencode-session-monitor",
       "options": {
-        "headlineModel": { "providerID": "opencode", "modelID": "small" },
+        "headlineModel": { "providerID": "opencode", "modelID": "deepseek-v4.1-flash-free" },
         "headlineIntervalMs": 60000,
         "stallThresholdMs": 180000,
         "loopThreshold": 3,
