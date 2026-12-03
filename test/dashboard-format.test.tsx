@@ -45,9 +45,9 @@ describe("dashboard formatting", () => {
   })
 
   test("renders idle, ended, empty, and disconnected states", () => {
-    expect(formatFeed(feed({ pin: "s1", status: "idle" }), { width: 60, now, connection: "live" }).badge).toBe(
-      "[IDLE]",
-    )
+    const idle = formatFeed(feed({ pin: "s1", status: "idle" }), { width: 60, now, connection: "live" })
+    expect(idle.badge).toBe("[IDLE]")
+    expect(idle.footer).toContain("waiting for activity")
     expect(formatFeed(feed({ pin: "s1", status: "stalled" }), { width: 60, now, connection: "live" }).badge).toBe(
       "[STALLED]",
     )

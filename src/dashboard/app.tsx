@@ -130,7 +130,12 @@ export function App({ location, clientID, initialFeed }: AppProps) {
       {view.attention ? <Text color={tones[view.tone]}>{view.attention}</Text> : null}
       <Box marginTop={1} flexDirection="column">
         {view.timeline.length === 0 ? (
-          <Text dimColor>{view.empty ? "No session pinned." : "No steps yet."}</Text>
+          view.empty ? null : (
+            <Box flexDirection="column">
+              <Text dimColor>No steps yet. The timeline starts when this session is pinned.</Text>
+              <Text dimColor>New activity appears here as the agent reads, edits, runs commands, or delegates.</Text>
+            </Box>
+          )
         ) : (
           view.timeline.map((line, index) => (
             <Text key={`${line.time}-${index}`} wrap="truncate">
