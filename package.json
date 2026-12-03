@@ -1,0 +1,37 @@
+{
+  "name": "opencode-session-monitor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A pinned, read-only progress monitor for one OpenCode session.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.ts",
+    "./rpc": "./src/rpc.ts"
+  },
+  "bin": {
+    "opencode-session-monitor": "./src/dashboard/main.tsx"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "demo": "bun run scripts/demo-feed.ts"
+  },
+  "dependencies": {
+    "@opencode/client": "latest",
+    "@opencode/plugin": "latest",
+    "ink": "latest",
+    "picocolors": "latest",
+    "react": "latest"
+  },
+  "devDependencies": {
+    "@types/node": "latest",
+    "@types/react": "latest",
+    "bun-types": "latest",
+    "typescript": "latest"
+  }
+}
