@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { defaultConfig } from "../src/config.ts"
 import { Monitor, SessionNotFoundError, type SessionReader, type SessionSummary } from "../src/monitor/observer.ts"
+import { PIN_KEY } from "../src/monitor/pin.ts"
 import type { PinStorage } from "../src/monitor/pin.ts"
 import { createClock } from "./helpers/clock.ts"
 
@@ -49,7 +50,7 @@ describe("Monitor pin and presence", () => {
     expect(snapshot.location).toBe("/project")
     expect(snapshot.session).toEqual({ id: "s1", title: "Build archive" })
     expect(snapshot.status).toBe("idle")
-    expect(storage.values.get("session-monitor/pin")).toMatchObject({ sessionID: "s1", location: "/project" })
+    expect(storage.values.get(PIN_KEY)).toMatchObject({ sessionID: "s1", location: "/project" })
   })
 
   test("watching a second session retargets and clears the old feed", async () => {
@@ -83,7 +84,7 @@ describe("Monitor pin and presence", () => {
   test("a missing session on load keeps the pin and marks ended", async () => {
     const clock = createClock()
     const storage = memoryStorage()
-    storage.values.set("session-monitor/pin", { sessionID: "gone", location: "/project", pinnedAt: 1 })
+    storage.values.set(PIN_KEY, { sessionID: "gone", location: "/project", pinnedAt: 1 })
     const monitor = new Monitor({
       session: sessionReader([]),
       storage,

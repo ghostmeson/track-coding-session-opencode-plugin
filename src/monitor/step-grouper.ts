@@ -21,7 +21,6 @@ export class StepGrouper {
   private current: CurrentStep | null = null
   private byID = new Map<string, FeedStep>()
   private toolStep = new Map<string, string>()
-  private toolName = new Map<string, string>()
   private sequence = 0
 
   constructor(gapMs: number) {
@@ -33,7 +32,6 @@ export class StepGrouper {
     this.current = null
     this.byID.clear()
     this.toolStep.clear()
-    this.toolName.clear()
     this.sequence = 0
   }
 
@@ -56,14 +54,12 @@ export class StepGrouper {
       if (existing) {
         const classification = classifyTool(note.name, note.input)
         this.updateStep(existing, classification)
-        this.toolName.set(note.id, note.name)
         return true
       }
     }
 
     const classification = classifyTool(note.name, note.input)
     const key = `${note.delegated ? "child:" : ""}${classification.category}:${classification.area}`
-    this.toolName.set(note.id, note.name)
 
     if (this.current && this.current.key === key && note.at - this.current.lastAt < this.gapMs) {
       this.current.lastAt = note.at
@@ -93,18 +89,6 @@ export class StepGrouper {
     return true
   }
 
-  noteInput(id: string, input: unknown, at: number): boolean {
-    const stepID = this.toolStep.get(id)
-    if (!stepID) return false
-    const step = this.byID.get(stepID)
-    const name = this.toolName.get(id)
-    if (!step || !name) return false
-    const classification = classifyTool(name, input)
-    this.updateStep(step, classification)
-    if (this.current?.step.id === step.id) this.current.lastAt = at
-    return true
-  }
-
   noteOutcome(id: string, ok: boolean, at: number): boolean {
     const stepID = this.toolStep.get(id)
     if (!stepID) return false
@@ -113,7 +97,6 @@ export class StepGrouper {
     step.outcome = ok ? this.successOutcome(step) : "failed"
     if (this.current?.step.id === step.id) this.current.lastAt = at
     this.toolStep.delete(id)
-    this.toolName.delete(id)
     this.releaseStep(step.id)
     return true
   }

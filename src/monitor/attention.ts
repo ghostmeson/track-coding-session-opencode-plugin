@@ -70,15 +70,14 @@ export interface AttentionInput {
 export interface AttentionResult {
   status: FeedStatus
   stalledForMs: number
-  loopCount: number
 }
 
 export function evaluateAttention(input: AttentionInput): AttentionResult {
-  if (input.ended) return { status: "ended", stalledForMs: 0, loopCount: 0 }
-  if (input.pending) return { status: "waiting", stalledForMs: 0, loopCount: 0 }
-  if (input.turnEnded && !input.busy) return { status: "waiting", stalledForMs: 0, loopCount: 0 }
-  if (input.looping) return { status: "looping", stalledForMs: 0, loopCount: 0 }
-  if (input.retryAttempt > 0) return { status: "working", stalledForMs: 0, loopCount: 0 }
+  if (input.ended) return { status: "ended", stalledForMs: 0 }
+  if (input.pending) return { status: "waiting", stalledForMs: 0 }
+  if (input.turnEnded && !input.busy) return { status: "waiting", stalledForMs: 0 }
+  if (input.looping) return { status: "looping", stalledForMs: 0 }
+  if (input.retryAttempt > 0) return { status: "working", stalledForMs: 0 }
 
   const stalledForMs = input.busy ? Math.max(0, input.now - input.lastEventAt) : 0
   if (
@@ -87,12 +86,12 @@ export function evaluateAttention(input: AttentionInput): AttentionResult {
     !input.hasOpenModelStep &&
     stalledForMs >= input.stallThresholdMs
   ) {
-    return { status: "stalled", stalledForMs, loopCount: 0 }
+    return { status: "stalled", stalledForMs }
   }
 
   if (input.busy || input.openToolCount > 0 || input.hasOpenModelStep) {
-    return { status: "working", stalledForMs, loopCount: 0 }
+    return { status: "working", stalledForMs }
   }
 
-  return { status: "idle", stalledForMs: 0, loopCount: 0 }
+  return { status: "idle", stalledForMs: 0 }
 }

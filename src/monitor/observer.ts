@@ -189,21 +189,7 @@ export class Monitor {
         pin: sessionID,
         location,
       }
-      this.openTools.clear()
-      this.openModelStep = null
-      this.pendingPermission = null
-      this.pendingForm = null
-      this.lastAssistantLine = ""
-      this.lastExecution = null
-      this.lastError = ""
-      this.busy = false
-      this.turnEnded = false
-      this.retryAttempt = 0
-      this.grouper.reset()
-      this.failures.reset()
-      this.notifications.reset()
-      this.headlines.reset()
-      this.lastAttention = null
+      this.resetObservation()
     }
 
     this.feed.session = { id: info.id, title: info.title ?? info.id }
@@ -220,14 +206,29 @@ export class Monitor {
   async unwatch(): Promise<void> {
     this.pin = null
     this.watchedSessions.clear()
+    this.resetObservation()
+    await clearPin(this.storage)
+    this.feed = emptyFeed(this.now())
+    this.emitFeed()
+  }
+
+  private resetObservation(): void {
+    this.openTools.clear()
+    this.openModelStep = null
+    this.pendingPermission = null
+    this.pendingForm = null
+    this.lastAssistantLine = ""
+    this.lastExecution = null
+    this.lastError = ""
+    this.busy = false
+    this.turnEnded = false
+    this.retryAttempt = 0
+    this.lastEventAt = 0
     this.grouper.reset()
     this.failures.reset()
     this.notifications.reset()
     this.headlines.reset()
     this.lastAttention = null
-    await clearPin(this.storage)
-    this.feed = emptyFeed(this.now())
-    this.emitFeed()
   }
 
   handleEvent(event: MonitorEvent): void {
@@ -463,7 +464,7 @@ export class Monitor {
     const parentID = text(data.parentID)
     const sessionID = text(data.sessionID)
     if (!parentID || !sessionID) return
-    if (this.pin?.sessionID === parentID || this.watchedSessions.has(parentID)) {
+    if (this.watchedSessions.has(parentID)) {
       this.watchedSessions.add(sessionID)
       if (this.watchedSessions.size > 500) {
         const oldest = this.watchedSessions.values().next().value
@@ -666,14 +667,13 @@ export class Monitor {
   }
 
   attach(clientID: string): { primary: boolean } {
-    this.prunePresence(false)
+    this.prunePresence()
     if (!this.presence.has(clientID)) {
       const at = this.now()
       this.presence.set(clientID, { attachedAt: at, lastSeen: at })
     } else {
       this.presence.get(clientID)!.lastSeen = this.now()
     }
-    this.syncPresence()
     this.emitFeed()
     return { primary: this.primaryClientID() === clientID }
   }
@@ -686,12 +686,10 @@ export class Monitor {
   detach(clientID: string): void {
     this.presence.delete(clientID)
     this.dashboardFocus.delete(clientID)
-    this.syncPresence()
     this.emitFeed()
   }
 
-  prunePresence(emit = true): void {
-    const before = this.presence.size
+  prunePresence(): void {
     const cutoff = this.now() - PRESENCE_TTL_MS
     for (const [clientID, entry] of this.presence) {
       if (entry.lastSeen < cutoff) {
@@ -699,14 +697,10 @@ export class Monitor {
         this.dashboardFocus.delete(clientID)
       }
     }
-    if (this.presence.size !== before) {
-      this.syncPresence()
-      if (emit) this.emitFeed()
-    }
   }
 
   snapshot(): FeedSnapshot {
-    this.prunePresence(false)
+    this.prunePresence()
     return this.snapshotInternal()
   }
 
@@ -727,12 +721,4 @@ export class Monitor {
     return oldest?.id ?? null
   }
 
-  private syncPresence(): void {
-    this.feed = {
-      ...this.feed,
-      dashboardAttached: this.presence.size > 0,
-      primaryClientID: this.primaryClientID(),
-      updatedAt: this.now(),
-    }
-  }
 }

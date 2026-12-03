@@ -39,7 +39,7 @@ async function runCommand(command: string, args: string[]): Promise<boolean> {
   })
 }
 
-export function ringBell(): void {
+function ringBell(): void {
   process.stdout.write("\x07")
 }
 

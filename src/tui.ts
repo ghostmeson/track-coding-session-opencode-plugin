@@ -26,7 +26,6 @@ export default Plugin.define({
         dashboardPath,
         location: directory,
         clientID: globalThis.crypto.randomUUID(),
-        bunPath: process.execPath,
       })
       if (result.launched) {
         toast("Monitor opened.", "success")
@@ -120,8 +119,9 @@ export default Plugin.define({
         ? (context.options.focusProbe as () => Promise<boolean>)
         : () => terminalIsFrontmost({ termProgram: process.env.TERM_PROGRAM })
     let probing = false
+    let stopped = false
     const timer = setInterval(() => {
-      if (probing) return
+      if (stopped || probing) return
       probing = true
       void focusProbe()
         .then((focused) => {
@@ -139,7 +139,14 @@ export default Plugin.define({
     }, focusIntervalMs)
 
     return () => {
+      stopped = true
       clearInterval(timer)
+      void monitor
+        .focus(
+          { source: "session", sessionID: currentSession(), focused: false },
+          { location: location() },
+        )
+        .catch(() => {})
     }
   },
 })

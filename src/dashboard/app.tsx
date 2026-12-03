@@ -1,13 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Box, Text, useApp, useInput, useWindowSize } from "ink"
 import { terminalIsFrontmost } from "../focus.ts"
 import { emptyFeed } from "../monitor/feed.ts"
-import type { FeedAlert, FeedSnapshot } from "../rpc.ts"
+import type { FeedAlert, FeedSnapshot, FeedStatus } from "../rpc.ts"
 import { DashboardClient, type DashboardConnection } from "./client.ts"
 import { formatFeed, type DashboardView } from "./format.ts"
 import { notifyAlert } from "./notify.ts"
 
-const tones: Record<string, string> = {
+const tones: Record<FeedStatus, string> = {
   working: "green",
   idle: "cyan",
   waiting: "yellow",
@@ -121,13 +121,13 @@ export function App({ location, clientID, initialFeed }: AppProps) {
   return (
     <Box flexDirection="column" paddingX={1}>
       <Text dimColor>{view.header}</Text>
-      {view.banner ? <Text color={tones[view.tone] ?? "red"}>{view.banner}</Text> : null}
+      {view.banner ? <Text color={tones[view.tone]}>{view.banner}</Text> : null}
       <Box marginTop={1}>
         <Text bold>{view.headline}</Text>
         <Text> </Text>
-        <Text color={tones[view.tone] ?? "white"}>{view.badge}</Text>
+        <Text color={tones[view.tone]}>{view.badge}</Text>
       </Box>
-      {view.attention ? <Text color={tones[view.tone] ?? "yellow"}>{view.attention}</Text> : null}
+      {view.attention ? <Text color={tones[view.tone]}>{view.attention}</Text> : null}
       <Box marginTop={1} flexDirection="column">
         {view.timeline.length === 0 ? (
           <Text dimColor>{view.empty ? "No session pinned." : "No steps yet."}</Text>

@@ -2,7 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import { parseOptions } from "./config.ts"
 import { Monitor, SessionNotFoundError, type MonitorEvent } from "./monitor/observer.ts"
 import type { PinStorage } from "./monitor/pin.ts"
-import { MonitorRpc } from "./rpc.ts"
+import { MonitorRpc, type FeedAlert, type FeedSnapshot } from "./rpc.ts"
 
 export default Plugin.define({
   id: "session-monitor",
@@ -14,8 +14,8 @@ export default Plugin.define({
       remove: (key) => ctx.storage.remove(key),
     }
 
-    let emitFeed: (feed: unknown) => void = () => {}
-    let emitAlert: (alert: unknown) => void = () => {}
+    let emitFeed: (feed: FeedSnapshot) => void = () => {}
+    let emitAlert: (alert: FeedAlert) => void = () => {}
 
     const monitor = new Monitor({
       session: ctx.session,
@@ -49,6 +49,7 @@ export default Plugin.define({
       },
       unwatch: async () => {
         await monitor.unwatch()
+        return {}
       },
       state: async () => monitor.snapshot(),
       focus: async (input) => {
@@ -60,13 +61,16 @@ export default Plugin.define({
             clientID?: string | null
           },
         )
+        return {}
       },
       attach: async (input) => monitor.attach((input as { clientID: string }).clientID),
       heartbeat: async (input) => {
         monitor.heartbeat((input as { clientID: string }).clientID)
+        return {}
       },
       detach: async (input) => {
         monitor.detach((input as { clientID: string }).clientID)
+        return {}
       },
     })
 

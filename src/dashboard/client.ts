@@ -43,7 +43,7 @@ export interface DashboardClientOptions {
 }
 
 export async function connectMonitor(location?: string): Promise<MonitorConnection> {
-  const endpoint = (await Service.discover()) ?? (await Service.ensure())
+  const endpoint = await Service.ensure()
   const client = OpenCode.make({
     baseUrl: endpoint.url,
     headers: Service.headers(endpoint),
