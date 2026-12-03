@@ -39,20 +39,12 @@ interface OpenTool {
   input?: unknown
 }
 
-interface OpenModelStep {
-  id: string
-  startedAt: number
-}
-
 interface PendingPermission {
-  id: string
   action: string
   resources: string[]
-  message?: string
 }
 
 interface PendingForm {
-  id: string
   title: string
 }
 
@@ -110,7 +102,7 @@ export class Monitor {
   private dashboardFocus = new Map<string, boolean>()
   private watchedSessions = new Set<string>()
   private openTools = new Map<string, OpenTool>()
-  private openModelStep: OpenModelStep | null = null
+  private openModelStep = false
   private pendingPermission: PendingPermission | null = null
   private pendingForm: PendingForm | null = null
   private lastAssistantLine = ""
@@ -212,7 +204,7 @@ export class Monitor {
 
   private resetObservation(): void {
     this.openTools.clear()
-    this.openModelStep = null
+    this.openModelStep = false
     this.pendingPermission = null
     this.pendingForm = null
     this.lastAssistantLine = ""
@@ -290,7 +282,7 @@ export class Monitor {
         this.busy = true
         this.lastError = ""
         this.retryAttempt = 0
-        this.openModelStep = null
+        this.openModelStep = false
         this.failures.success()
         this.commitSteps(true)
         return
@@ -300,7 +292,7 @@ export class Monitor {
         this.turnEnded = true
         this.busy = false
         this.openTools.clear()
-        this.openModelStep = null
+        this.openModelStep = false
         this.failures.success()
         this.commitSteps(true)
         return
@@ -311,7 +303,7 @@ export class Monitor {
         this.busy = false
         this.lastError = errorLine(data.error)
         this.openTools.clear()
-        this.openModelStep = null
+        this.openModelStep = false
         this.commitSteps(true)
         return
 
@@ -320,7 +312,7 @@ export class Monitor {
         this.turnEnded = true
         this.busy = false
         this.openTools.clear()
-        this.openModelStep = null
+        this.openModelStep = false
         this.commitSteps(true)
         return
 
@@ -356,16 +348,13 @@ export class Monitor {
       }
 
       case "session.step.started":
-        this.openModelStep = {
-          id: text(data.assistantMessageID) || "step",
-          startedAt: eventAt,
-        }
+        this.openModelStep = true
         this.recompute()
         return
 
       case "session.step.ended":
       case "session.step.failed":
-        this.openModelStep = null
+        this.openModelStep = false
         if (event.type === "session.step.failed") this.lastError = errorLine(data.error)
         if (Array.isArray(data.files)) {
           this.grouper.noteFiles(
@@ -391,10 +380,8 @@ export class Monitor {
 
       case "permission.asked":
         this.pendingPermission = {
-          id: text(data.id),
           action: text(data.action),
           resources: Array.isArray(data.resources) ? data.resources.filter((item): item is string => typeof item === "string") : [],
-          message: text(data.message) || undefined,
         }
         this.recompute()
         return
@@ -407,7 +394,6 @@ export class Monitor {
       case "form.created": {
         const form = record(data.form)
         this.pendingForm = {
-          id: text(form.id),
           title: text(form.title) || "Input requested",
         }
         this.recompute()
@@ -538,7 +524,7 @@ export class Monitor {
       busy: this.busy,
       turnEnded: this.turnEnded,
       openToolCount: this.openTools.size,
-      hasOpenModelStep: Boolean(this.openModelStep),
+      hasOpenModelStep: this.openModelStep,
       lastEventAt: this.lastEventAt,
       now: this.now(),
       stallThresholdMs: this.config.stallThresholdMs,

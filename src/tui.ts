@@ -126,6 +126,7 @@ export default Plugin.define({
       probing = true
       void focusProbe()
         .then((focused) => {
+          if (stopped) return
           const ref = location()
           const sessionID = currentSession()
           const key = `${sessionID ?? ""}:${focused}`
