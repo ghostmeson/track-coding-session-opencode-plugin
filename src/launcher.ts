@@ -27,7 +27,7 @@ export function resolveBunPath(explicit?: string): string {
     const which = typeof Bun !== "undefined" && typeof Bun.which === "function" ? Bun.which("bun") : null
     if (which) return which
   } catch {}
-  return process.execPath
+  return "bun"
 }
 
 export function shellCommand(options: LaunchOptions): string {
