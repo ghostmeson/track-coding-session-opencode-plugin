@@ -285,7 +285,7 @@ export class Monitor {
           this.busySessions.delete(sessionID)
         } else if (type === "retry") {
           this.busySessions.add(sessionID)
-          this.retryAttempt = number(status.attempt) ?? 0
+          if (sessionID === this.pin?.sessionID) this.retryAttempt = number(status.attempt) ?? 0
         }
         this.recompute()
         return

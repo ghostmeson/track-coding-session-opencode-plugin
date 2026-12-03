@@ -366,6 +366,17 @@ describe("Monitor event ingestion", () => {
     expect(monitor.snapshot().status).toBe("working")
   })
 
+  test("a child retry does not show on the pinned feed", async () => {
+    const { monitor } = await setup({
+      sessions: [
+        { id: "s1", title: "Build archive" },
+        { id: "child", title: "Child task" },
+      ],
+    })
+    monitor.handleEvent(event("session.status", { sessionID: "child", status: { type: "retry", attempt: 4 } }))
+    expect(monitor.snapshot().attention).not.toContain("Retrying")
+  })
+
   test("a reconnect clears stale in-flight work", async () => {
     const { monitor } = await setup()
     monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
