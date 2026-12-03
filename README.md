@@ -1,5 +1,7 @@
 # Track Coding Session
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 **A read-only OpenCode plugin that pins one coding session and streams a live progress dashboard to a separate terminal.**
 
 The dashboard shows what the agent is working on, what it just did, and whether it needs you, while you keep working in another window or another app.
@@ -306,6 +308,12 @@ docs/plans/              the implementation plan and verification contract
 ## Status
 
 `v0.1.0`. The code, unit tests, type check, and demo preview are complete. The interactive smoke check above is the remaining verification step before calling the plugin shipped.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+You can use, copy, modify, merge, publish, distribute, sublicense, and sell copies of this plugin, provided the copyright notice and permission notice are retained. Forks and commercial use are welcome.
 
 ---
 

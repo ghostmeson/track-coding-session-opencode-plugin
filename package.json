@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "A pinned, read-only progress monitor for one OpenCode coding session.",
+  "license": "MIT",
   "author": "ghostmeson",
   "homepage": "https://github.com/ghostmeson/track-coding-session-opencode-plugin#readme",
   "repository": {
@@ -31,7 +32,8 @@
   },
   "files": [
     "src",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "test": "bun test",
