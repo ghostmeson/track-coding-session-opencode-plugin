@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { launchCommand, launchDashboard, shellCommand, type LaunchOptions } from "../src/launcher.ts"
+import { launchCommand, launchDashboard, resolveBunPath, shellCommand, type LaunchOptions } from "../src/launcher.ts"
 
 const base: LaunchOptions = {
   dashboardPath: "/project/src/dashboard/main.tsx",
@@ -26,6 +26,18 @@ describe("dashboard launcher", () => {
     const result = Bun.spawnSync(["sh", "-c", command], { stdout: "pipe", stderr: "pipe" })
     expect(result.exitCode).toBe(0)
     expect(result.stdout.toString().trim()).toBe(location)
+  })
+
+  test("resolves the Bun runtime from the host environment", () => {
+    const previous = process.env.OPENCODE_BUN_PATH
+    process.env.OPENCODE_BUN_PATH = "/custom/bun"
+    try {
+      expect(resolveBunPath()).toBe("/custom/bun")
+      expect(shellCommand({ ...base, bunPath: undefined })).toContain("'/custom/bun'")
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_BUN_PATH
+      else process.env.OPENCODE_BUN_PATH = previous
+    }
   })
 
   test("escapes single quotes in shell arguments", () => {

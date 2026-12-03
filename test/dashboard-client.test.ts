@@ -119,6 +119,22 @@ describe("DashboardClient", () => {
     client.stop()
   })
 
+  test("a wedged request reconnects instead of showing a stale feed", async () => {
+    const fake = fakeApi({ state: () => new Promise<FeedSnapshot>(() => {}) })
+    const statuses: string[] = []
+    const client = new DashboardClient({
+      onFeed: () => {},
+      onAlert: () => {},
+      onStatus: (value) => statuses.push(value),
+      connect: async () => ({ api: fake.api, close: () => {} }),
+      requestTimeoutMs: 10,
+    })
+    client.start()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(statuses).toContain("disconnected")
+    client.stop()
+  })
+
   test("a primary dashboard forwards alerts", async () => {
     const fake = fakeApi()
     const alerts: FeedAlert[] = []

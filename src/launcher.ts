@@ -20,8 +20,18 @@ function quote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`
 }
 
+export function resolveBunPath(explicit?: string): string {
+  if (explicit) return explicit
+  if (process.env.OPENCODE_BUN_PATH) return process.env.OPENCODE_BUN_PATH
+  try {
+    const which = typeof Bun !== "undefined" && typeof Bun.which === "function" ? Bun.which("bun") : null
+    if (which) return which
+  } catch {}
+  return process.execPath
+}
+
 export function shellCommand(options: LaunchOptions): string {
-  const bun = options.bunPath ?? process.env.OPENCODE_BUN_PATH ?? process.execPath
+  const bun = resolveBunPath(options.bunPath)
   return [
     `cd ${quote(options.location)}`,
     "&&",

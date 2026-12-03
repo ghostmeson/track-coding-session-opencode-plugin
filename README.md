@@ -79,6 +79,9 @@ bun run /absolute/path/to/opencode-session-monitor/src/dashboard/main.tsx
 
 It discovers the shared OpenCode service and attaches to the current pin.
 
+The TUI launcher runs that command with `bun` from `PATH`. Set
+`OPENCODE_BUN_PATH` when Bun is not on the session's `PATH`.
+
 ## Development
 
 ```sh

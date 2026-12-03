@@ -32,6 +32,7 @@ export interface DashboardClientOptions {
   onAlert: (alert: FeedAlert) => void
   onStatus: (status: DashboardConnection) => void
   connect?: (location?: string) => Promise<MonitorConnection>
+  requestTimeoutMs?: number
 }
 
 export async function connectMonitor(location?: string): Promise<MonitorConnection> {
@@ -58,10 +59,12 @@ export class DashboardClient {
   private primary = false
   private revision = -1
   private backoff = 1_000
+  private readonly requestTimeoutMs: number
 
   constructor(options: DashboardClientOptions) {
     this.options = options
     this.clientID = options.clientID ?? globalThis.crypto.randomUUID()
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 10_000
   }
 
   start(): void {
@@ -77,10 +80,25 @@ export class DashboardClient {
 
   resync(): Promise<void> {
     if (!this.api) return Promise.resolve()
-    return this.api
-      .state({}, this.requestOptions())
+    return this.request(() => this.api!.state({}, this.requestOptions()))
       .then((feed) => this.applyFeed(feed, true))
       .catch(() => this.disconnect())
+  }
+
+  private request<T>(run: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("monitor request timed out")), this.requestTimeoutMs)
+      run().then(
+        (value) => {
+          clearTimeout(timer)
+          resolve(value)
+        },
+        (error) => {
+          clearTimeout(timer)
+          reject(error)
+        },
+      )
+    })
   }
 
   setFocus(focused: boolean): void {
@@ -119,13 +137,13 @@ export class DashboardClient {
     })
     this.unsubscribers = [offFeed, offAlert, connection.close]
 
-    const attached = await api.attach({ clientID: this.clientID }, this.requestOptions())
+    const attached = await this.request(() => api.attach({ clientID: this.clientID }, this.requestOptions()))
     if (stale()) {
       this.cleanup()
       return
     }
     this.primary = attached.primary
-    const snapshot = await api.state({}, this.requestOptions())
+    const snapshot = await this.request(() => api.state({}, this.requestOptions()))
     if (stale()) {
       this.cleanup()
       return
@@ -139,13 +157,12 @@ export class DashboardClient {
     }
 
     this.heartbeatTimer = setInterval(() => {
-      void api
-        .heartbeat({ clientID: this.clientID }, this.requestOptions())
-        .catch(() => this.disconnect())
+      void this.request(() => api.heartbeat({ clientID: this.clientID }, this.requestOptions())).catch(() =>
+        this.disconnect(),
+      )
     }, 10_000)
     this.pollTimer = setInterval(() => {
-      void api
-        .state({}, this.requestOptions())
+      void this.request(() => api.state({}, this.requestOptions()))
         .then((feed) => {
           if (feed.revision !== this.revision) this.applyFeed(feed, true)
         })
