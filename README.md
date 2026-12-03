@@ -34,7 +34,8 @@ The monitor never writes to the session. It does not answer permissions, interru
 - **Attention states.** The dashboard distinguishes working, idle, waiting for input, stalled, looping, ended, and disconnected.
 - **Alerts that respect focus.** Waiting, stall, and loop transitions raise one native notification each, suppressed while you are looking at the watched session or the dashboard.
 - **A real separate process.** The dashboard keeps updating while the session window is minimized or closed. If the connection drops, it says so instead of presenting a stale feed as live.
-- **Child activity is attributed.** Work in delegated child sessions counts toward the pinned session and is marked as delegated.
+- **Child activity is attributed.** Work in delegated child sessions counts toward the pinned session and is marked as delegated. Pinning mid-run discovers active subagents and shows their work immediately.
+- **Reasoning counts as activity.** A session that is streaming model output stays `WORKING` instead of looking idle while no tool call is open.
 
 ## Requirements
 

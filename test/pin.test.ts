@@ -27,6 +27,10 @@ function sessionReader(entries: SessionSummary[]): SessionReader {
       if (!session) throw new Error("missing")
       return session
     },
+    list: async (input) => ({
+      data: entries.filter((entry) => !input?.parentID || entry.parentID === input.parentID),
+      cursor: null,
+    }),
   }
 }
 

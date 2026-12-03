@@ -115,7 +115,7 @@ export class StepGrouper {
   flush(): FeedStep | null {
     if (!this.current) return null
     const step = this.current.step
-    if (!step.outcome) step.outcome = "done"
+    if (!step.outcome) step.outcome = step.category === "delegate" ? "running" : "done"
     this.steps.push(step)
     this.current = null
     this.releaseStep(step.id)

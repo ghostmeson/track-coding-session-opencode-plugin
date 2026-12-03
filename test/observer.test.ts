@@ -26,6 +26,10 @@ function sessionReader(entries: SessionSummary[]): SessionReader {
       if (!session) throw new Error("missing")
       return session
     },
+    list: async (input) => ({
+      data: entries.filter((entry) => !input?.parentID || entry.parentID === input.parentID),
+      cursor: null,
+    }),
   }
 }
 
@@ -178,6 +182,57 @@ describe("Monitor event ingestion", () => {
     monitor.handleEvent(event("session.created", { sessionID: "c1", parentID: "s1" }))
     monitor.handleEvent(event("session.execution.started", { sessionID: "c1" }))
     expect(monitor.snapshot().status).toBe("working")
+  })
+
+  test("pre-existing active children are adopted as delegated work", async () => {
+    const { monitor } = await setup({
+      sessions: [
+        { id: "s1", title: "PS Vita FTP client and file manager", time: { busy: 999_000, idle: 1_000_000 } },
+        { id: "c1", parentID: "s1", title: "Implement U5 ZIP writer", time: { busy: 1_000_000 } },
+        { id: "c2", parentID: "s1", title: "Implement U7 lane arbiter", time: { busy: 999_500 } },
+      ],
+    })
+    const snapshot = monitor.snapshot()
+    expect(snapshot.status).toBe("working")
+    expect(snapshot.attention).toBe("2 delegated sessions working")
+    expect(snapshot.steps.filter((step) => step.delegated)).toHaveLength(2)
+    expect(snapshot.steps[0]).toMatchObject({ label: "Delegating work", hint: "Implement U5 ZIP writer" })
+  })
+
+  test("a known child that starts later gets a delegated step and outcome", async () => {
+    const { monitor } = await setup({
+      sessions: [
+        { id: "s1", title: "Build archive" },
+        { id: "c1", parentID: "s1", title: "Late task", time: { busy: 1, idle: 2 } },
+      ],
+    })
+    expect(monitor.snapshot().steps).toHaveLength(0)
+    monitor.handleEvent(event("session.execution.started", { sessionID: "c1" }))
+    expect(monitor.snapshot().status).toBe("working")
+    expect(monitor.snapshot().steps[0]).toMatchObject({
+      label: "Delegating work",
+      hint: "Late task",
+      delegated: true,
+    })
+    monitor.handleEvent(event("session.execution.succeeded", { sessionID: "c1" }))
+    expect(monitor.snapshot().steps[0]?.outcome).toBe("finished")
+  })
+
+  test("reasoning output marks the pinned session busy", async () => {
+    const { monitor } = await setup()
+    monitor.handleEvent(event("session.reasoning.delta", { sessionID: "s1", delta: "working through it" }))
+    expect(monitor.snapshot().status).toBe("working")
+  })
+
+  test("a pinned session that is already busy starts working", async () => {
+    const { monitor } = await setup({
+      sessions: [{ id: "s1", title: "Build archive", time: { busy: 999_000, idle: 1_000_000 } }],
+    })
+    expect(monitor.snapshot().status).toBe("idle")
+    const active = await setup({
+      sessions: [{ id: "s1", title: "Build archive", time: { busy: 1_000_000 } }],
+    })
+    expect(active.monitor.snapshot().status).toBe("working")
   })
 
   test("deleting the watched session marks it ended and keeps the pin", async () => {

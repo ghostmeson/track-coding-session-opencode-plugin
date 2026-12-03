@@ -52,6 +52,13 @@ describe("StepGrouper", () => {
     expect(grouper.getSteps()[0]?.outcome).toBe("done")
   })
 
+  test("an open delegation flushes as running", () => {
+    const grouper = new StepGrouper(90_000)
+    grouper.noteTool({ id: "d1", name: "task", input: { description: "Implement U5" }, at: 0 })
+    grouper.flush()
+    expect(grouper.getSteps()[0]?.outcome).toBe("running")
+  })
+
   test("a child-session step carries the delegated marker", () => {
     const grouper = new StepGrouper(90_000)
     read(grouper, "r1", "src/archive/a.ts", 0, true)

@@ -12,10 +12,31 @@ export interface SessionSummary {
   id: string
   title?: string
   parentID?: string
+  agent?: string
+  time?: {
+    created?: number
+    updated?: number
+    busy?: number
+    idle?: number
+  }
+}
+
+export interface SessionPage {
+  data: SessionSummary[]
+  cursor?: {
+    next?: string | null
+  } | null
+}
+
+export interface SessionListInput {
+  parentID?: string | null
+  limit?: number
+  cursor?: string
 }
 
 export interface SessionReader {
   get(input: { sessionID: string }): Promise<SessionSummary>
+  list?(input?: SessionListInput): Promise<SessionPage>
 }
 
 export interface MonitorEvent {
@@ -103,6 +124,8 @@ export class Monitor {
   private dashboardFocus = new Map<string, boolean>()
   private watchedSessions = new Set<string>()
   private readonly parents = new Map<string, string>()
+  private readonly sessionTitles = new Map<string, string>()
+  private readonly delegated = new Set<string>()
   private openTools = new Map<string, OpenTool>()
   private openModelSteps = new Set<string>()
   private pendingPermissions = new Map<string, PendingPermission>()
@@ -148,18 +171,26 @@ export class Monitor {
       location: pin.location,
     }
 
+    let loaded = false
     try {
       const info = await this.session.get({ sessionID: pin.sessionID })
+      this.rememberSession(info)
+      if (this.isActive(info)) {
+        this.busySessions.add(info.id)
+        this.lastEventAt = Math.max(this.lastEventAt, info.time?.updated ?? info.time?.busy ?? this.now())
+      }
       this.feed.session = { id: info.id, title: info.title ?? info.id }
       this.feed.headline = this.headlines.fallback(this.headlineInput())
       this.feed.status = "idle"
+      await this.discoverDescendants(pin.sessionID)
+      loaded = true
     } catch {
       this.feed.status = "ended"
       this.feed.attention = "Session ended"
     }
 
-    this.emitFeed()
-    this.refreshHeadline()
+    if (loaded) this.commitSteps()
+    else this.emitFeed()
     return this.snapshot()
   }
 
@@ -186,14 +217,19 @@ export class Monitor {
       this.resetObservation()
     }
 
+    this.rememberSession(info)
+    if (this.isActive(info)) {
+      this.busySessions.add(info.id)
+      this.lastEventAt = Math.max(this.lastEventAt, info.time?.updated ?? info.time?.busy ?? this.now())
+    }
     this.feed.session = { id: info.id, title: info.title ?? info.id }
     if (!this.headlines.getLastHeadline()) {
       this.feed.headline = this.headlines.fallback(this.headlineInput())
     }
     if (this.feed.status === "ended" || this.feed.status === "disconnected") this.feed.status = "idle"
     this.feed.attention = ""
-    this.emitFeed()
-    this.refreshHeadline()
+    await this.discoverDescendants(sessionID)
+    this.commitSteps()
     return this.snapshot()
   }
 
@@ -230,6 +266,8 @@ export class Monitor {
     this.turnEnded = false
     this.retryAttempt = 0
     this.lastEventAt = 0
+    this.delegated.clear()
+    this.sessionTitles.clear()
     this.grouper.reset()
     this.failures.reset()
     this.notifications.reset()
@@ -258,6 +296,7 @@ export class Monitor {
         this.feed.attention = "Session ended"
         this.emitFeed()
       } else {
+        this.finishDelegation(sessionID, true, eventAt)
         this.clearSessionTools(sessionID)
         this.openModelSteps.delete(sessionID)
         this.busySessions.delete(sessionID)
@@ -272,14 +311,16 @@ export class Monitor {
     this.lastEventAt = eventAt
 
     switch (event.type) {
-      case "session.renamed":
+      case "session.renamed": {
+        const title = text(data.title)
+        if (title) this.sessionTitles.set(sessionID, title)
         if (this.pin?.sessionID === sessionID) {
-          const title = text(data.title) || this.feed.session?.title || sessionID
-          this.feed.session = { id: sessionID, title }
+          this.feed.session = { id: sessionID, title: title || this.feed.session?.title || sessionID }
           this.emitFeed()
           this.refreshHeadline()
         }
         return
+      }
 
       case "session.status": {
         const status = record(data.status)
@@ -309,12 +350,17 @@ export class Monitor {
           this.lastError = ""
           this.retryAttempt = 0
           this.failures.success()
+          this.commitSteps(true)
+        } else {
+          this.commitSteps(true)
+          this.noteDelegation(sessionID, eventAt)
+          this.commitSteps()
         }
-        this.commitSteps(true)
         return
 
       case "session.execution.succeeded":
         this.busySessions.delete(sessionID)
+        this.finishDelegation(sessionID, true, eventAt)
         this.clearSessionTools(sessionID)
         this.openModelSteps.delete(sessionID)
         if (sessionID === this.pin?.sessionID) {
@@ -327,6 +373,7 @@ export class Monitor {
 
       case "session.execution.failed":
         this.busySessions.delete(sessionID)
+        this.finishDelegation(sessionID, false, eventAt)
         this.clearSessionTools(sessionID)
         this.openModelSteps.delete(sessionID)
         if (sessionID === this.pin?.sessionID) {
@@ -339,6 +386,7 @@ export class Monitor {
 
       case "session.execution.interrupted":
         this.busySessions.delete(sessionID)
+        this.finishDelegation(sessionID, false, eventAt)
         this.clearSessionTools(sessionID)
         this.openModelSteps.delete(sessionID)
         if (sessionID === this.pin?.sessionID) {
@@ -400,17 +448,24 @@ export class Monitor {
         return
 
       case "session.text.ended":
+        this.busySessions.add(sessionID)
         this.lastAssistantLine = oneLine(text(data.text))
         this.recompute()
         this.refreshHeadline()
         return
 
+      case "session.reasoning.started":
+      case "session.reasoning.delta":
+      case "session.reasoning.ended":
       case "session.text.started":
       case "session.text.delta":
       case "session.step.first-token":
-      case "session.step.streamed":
-        if (this.feed.status === "stalled") this.recompute(false)
+      case "session.step.streamed": {
+        const wasBusy = this.busySessions.has(sessionID)
+        this.busySessions.add(sessionID)
+        if (!wasBusy || this.feed.status === "stalled") this.recompute()
         return
+      }
 
       case "permission.asked": {
         const id = text(data.id)
@@ -518,6 +573,76 @@ export class Monitor {
     }
   }
 
+  private rememberSession(info: SessionSummary): void {
+    if (info.title) this.sessionTitles.set(info.id, info.title)
+    if (info.parentID) this.parents.set(info.id, info.parentID)
+  }
+
+  private isActive(info: SessionSummary): boolean {
+    const busy = info.time?.busy
+    if (!busy) return false
+    return busy > (info.time?.idle ?? 0)
+  }
+
+  private async discoverDescendants(root: string): Promise<void> {
+    if (!this.session.list) {
+      this.adoptKnownChildren()
+      return
+    }
+
+    const queue = [root]
+    const visited = new Set<string>()
+    while (queue.length > 0 && visited.size < 500) {
+      const parentID = queue.shift()!
+      let cursor: string | undefined
+      const cursors = new Set<string>()
+      do {
+        let page: SessionPage
+        try {
+          page = await this.session.list({ parentID, limit: 100, cursor })
+        } catch {
+          return
+        }
+        for (const child of page.data ?? []) {
+          if (!child?.id || child.id === root || child.parentID !== parentID) continue
+          this.rememberSession(child)
+          if (visited.has(child.id)) continue
+          visited.add(child.id)
+          this.addWatched(child.id)
+          if (this.isActive(child)) {
+            const at = child.time?.updated ?? child.time?.busy ?? this.now()
+            this.lastEventAt = Math.max(this.lastEventAt, at)
+            this.noteDelegation(child.id, at)
+          }
+          queue.push(child.id)
+        }
+        const next = page.cursor?.next ?? undefined
+        if (!next || cursors.has(next)) break
+        cursors.add(next)
+        cursor = next
+      } while (true)
+    }
+  }
+
+  private noteDelegation(sessionID: string, at: number): void {
+    if (sessionID === this.pin?.sessionID || this.delegated.has(sessionID)) return
+    this.delegated.add(sessionID)
+    this.busySessions.add(sessionID)
+    const title = this.sessionTitles.get(sessionID) || sessionID
+    this.grouper.noteTool({
+      id: `delegate:${sessionID}`,
+      name: "task",
+      input: { description: title },
+      at,
+      delegated: true,
+    })
+  }
+
+  private finishDelegation(sessionID: string, ok: boolean, at: number): void {
+    if (!this.delegated.delete(sessionID)) return
+    this.grouper.noteOutcome(`delegate:${sessionID}`, ok, at)
+  }
+
   private lastStepLabel(): string {
     return this.grouper.getLastStep()?.label ?? "unknown"
   }
@@ -571,6 +696,12 @@ export class Monitor {
     if (status === "looping") {
       const count = this.failures.state().count
       return oneLine(`Repeated failure ${count}x: ${this.lastStepLabel()}`)
+    }
+    if (status === "working") {
+      const delegates = [...this.busySessions].filter((id) => id !== this.pin?.sessionID).length
+      if (delegates > 0) {
+        return oneLine(`${delegates} delegated session${delegates === 1 ? "" : "s"} working`)
+      }
     }
     if (this.lastExecution === "failed") {
       const suffix = this.failures.isLooping(this.config.loopThreshold) ? ` after ${this.failures.state().count} failed attempts` : ""
