@@ -46,7 +46,7 @@ export function formatLogStep(step: FeedStep, options: LogStepOptions): string {
   const prefix = `${formatTime(step.at)}  ${delegated}`
   const tail = `${suffix}${elapsed}`
   const room = Math.max(4, options.width - prefix.length - tail.length)
-  return `${prefix}${truncate(`${step.label}${hint}`, room)}${tail}`
+  return truncate(`${prefix}${truncate(`${step.label}${hint}`, room)}${tail}`, options.width)
 }
 
 export function formatStateNotice(
