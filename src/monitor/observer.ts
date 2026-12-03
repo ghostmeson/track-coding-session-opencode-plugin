@@ -1,6 +1,8 @@
 import type { FeedAlert, FeedSession, FeedSnapshot, FeedStatus } from "../rpc.ts"
 import type { MonitorConfig } from "../config.ts"
+import { evaluateAttention, FailureTracker, failureSignature, type AttentionResult } from "./attention.ts"
 import { emptyFeed } from "./feed.ts"
+import { NotificationPolicy } from "./notify-policy.ts"
 import { clearPin, loadPin, savePin, type PinRecord, type PinStorage } from "./pin.ts"
 import { StepGrouper } from "./step-grouper.ts"
 
@@ -119,7 +121,11 @@ export class Monitor {
   private turnEnded = false
   private retryAttempt = 0
   private feedTimer: ReturnType<typeof setTimeout> | null = null
+  private ticker: ReturnType<typeof setInterval> | null = null
   private readonly grouper: StepGrouper
+  private readonly failures = new FailureTracker()
+  private readonly notifications = new NotificationPolicy()
+  private lastAttention: AttentionResult | null = null
 
   constructor(deps: MonitorDeps) {
     this.session = deps.session
@@ -188,6 +194,9 @@ export class Monitor {
       this.turnEnded = false
       this.retryAttempt = 0
       this.grouper.reset()
+      this.failures.reset()
+      this.notifications.reset()
+      this.lastAttention = null
     }
 
     this.feed.session = { id: info.id, title: info.title ?? info.id }
@@ -202,6 +211,9 @@ export class Monitor {
     this.pin = null
     this.watchedSessions.clear()
     this.grouper.reset()
+    this.failures.reset()
+    this.notifications.reset()
+    this.lastAttention = null
     await clearPin(this.storage)
     this.feed = emptyFeed(this.now())
     this.emitFeed()
@@ -316,6 +328,7 @@ export class Monitor {
         this.lastError = ""
         this.retryAttempt = 0
         this.openModelStep = null
+        this.failures.success()
         this.commitSteps(eventAt, true)
         return
 
@@ -325,6 +338,7 @@ export class Monitor {
         this.busy = false
         this.openTools.clear()
         this.openModelStep = null
+        this.failures.success()
         this.commitSteps(eventAt, true)
         return
 
@@ -393,7 +407,13 @@ export class Monitor {
       case "session.tool.failed": {
         const id = text(data.id)
         if (!id) return
-        if (event.type === "session.tool.failed") this.lastError = errorLine(data.error)
+        const tool = this.openTools.get(id)
+        if (event.type === "session.tool.failed") {
+          this.lastError = errorLine(data.error)
+          this.failures.record(failureSignature(tool?.name, tool?.input))
+        } else {
+          this.failures.success()
+        }
         this.grouper.noteOutcome(id, event.type === "session.tool.success", eventAt)
         this.openTools.delete(id)
         this.commitSteps(eventAt)
@@ -483,30 +503,59 @@ export class Monitor {
     }
   }
 
-  private summary(): string {
+  private lastStepLabel(): string {
+    return this.grouper.getCurrentStep()?.label ?? this.grouper.getSteps().at(-1)?.label ?? "unknown"
+  }
+
+  private summary(status: FeedStatus): string {
     if (this.pendingPermission) {
       const resource = this.pendingPermission.resources[0] ?? ""
       return oneLine(`Permission: ${this.pendingPermission.action} ${resource}`)
     }
     if (this.pendingForm) return oneLine(`Form: ${this.pendingForm.title}`)
-    if (this.lastExecution === "failed") return oneLine(`Execution failed: ${this.lastError}`)
+    if (status === "stalled") {
+      const minutes = Math.max(1, Math.ceil((this.lastAttention?.stalledForMs ?? 0) / 60_000))
+      return oneLine(`No activity for ${minutes}m; last step: ${this.lastStepLabel()}`)
+    }
+    if (status === "looping") {
+      const count = this.failures.state().count
+      return oneLine(`Repeated failure ${count}x: ${this.lastStepLabel()}`)
+    }
+    if (this.lastExecution === "failed") {
+      const suffix = this.failures.isLooping(this.config.loopThreshold) ? ` after ${this.failures.state().count} failed attempts` : ""
+      return oneLine(`Execution failed: ${this.lastError}${suffix}`)
+    }
     if (this.lastExecution === "interrupted") return "Execution interrupted"
     if (this.retryAttempt > 0) return `Retrying (attempt ${this.retryAttempt})`
-    if (this.turnEnded) return this.lastAssistantLine || "Turn complete"
+    if (this.turnEnded) {
+      const base = this.lastAssistantLine || "Turn complete"
+      const suffix = this.failures.isLooping(this.config.loopThreshold) ? ` after ${this.failures.state().count} failed attempts` : ""
+      return oneLine(`${base}${suffix}`)
+    }
     return ""
   }
 
   private deriveStatus(): FeedStatus {
-    if (this.feed.status === "ended") return "ended"
-    if (this.pendingPermission || this.pendingForm) return "waiting"
-    if (this.turnEnded && !this.busy) return "waiting"
-    if (this.busy || this.openTools.size > 0 || this.openModelStep) return "working"
-    return "idle"
+    const result = evaluateAttention({
+      ended: this.feed.status === "ended",
+      pending: Boolean(this.pendingPermission || this.pendingForm),
+      busy: this.busy,
+      turnEnded: this.turnEnded,
+      openToolCount: this.openTools.size,
+      hasOpenModelStep: Boolean(this.openModelStep),
+      lastEventAt: this.lastEventAt,
+      now: this.now(),
+      stallThresholdMs: this.config.stallThresholdMs,
+      retryAttempt: this.retryAttempt,
+      looping: this.failures.isLooping(this.config.loopThreshold),
+    })
+    this.lastAttention = result
+    return result.status
   }
 
   private applyStatus(): boolean {
     const status = this.deriveStatus()
-    const attention = this.summary()
+    const attention = this.summary(status)
     const changed = this.feed.status !== status || this.feed.attention !== attention
     this.feed = {
       ...this.feed,
@@ -514,7 +563,31 @@ export class Monitor {
       attention,
       updatedAt: this.now(),
     }
+    this.maybeNotify()
     return changed
+  }
+
+  private maybeNotify(): void {
+    const alert = this.notifications.decide({
+      state: this.feed.status,
+      focus: this.hasPositiveFocus(),
+      sessionLabel: this.feed.session?.title || this.pin?.sessionID || "Session",
+      attention: this.feed.attention,
+      lastStepLabel: this.lastStepLabel(),
+      stallMinutes: Math.max(1, Math.ceil((this.lastAttention?.stalledForMs ?? 0) / 60_000)),
+      loopCount: this.failures.state().count,
+      now: this.now(),
+    })
+    if (alert) this.emitAlert(alert)
+  }
+
+  tick(): void {
+    this.recompute()
+  }
+
+  start(): void {
+    if (this.ticker) return
+    this.ticker = setInterval(() => this.tick(), 5_000)
   }
 
   private recompute(emit = true): void {
@@ -556,6 +629,10 @@ export class Monitor {
     if (this.feedTimer) {
       clearTimeout(this.feedTimer)
       this.feedTimer = null
+    }
+    if (this.ticker) {
+      clearInterval(this.ticker)
+      this.ticker = null
     }
   }
 

@@ -29,7 +29,13 @@ function sessionReader(entries: SessionSummary[]): SessionReader {
   }
 }
 
-async function setup(options: { sessions?: SessionSummary[]; onFeed?: () => void } = {}) {
+async function setup(
+  options: {
+    sessions?: SessionSummary[]
+    onFeed?: () => void
+    onAlert?: (alert: import("../src/rpc.ts").FeedAlert) => void
+  } = {},
+) {
   const clock = createClock()
   const monitor = new Monitor({
     session: sessionReader(options.sessions ?? [{ id: "s1", title: "Build archive" }]),
@@ -37,6 +43,7 @@ async function setup(options: { sessions?: SessionSummary[]; onFeed?: () => void
     config: defaultConfig,
     now: () => clock.now(),
     onFeed: options.onFeed,
+    onAlert: options.onAlert,
   })
   await monitor.watch("s1", "/project")
   clock.advance(1)
@@ -179,6 +186,66 @@ describe("Monitor event ingestion", () => {
     monitor.handleEvent(event("session.deleted", { sessionID: "s1" }))
     expect(monitor.snapshot().status).toBe("ended")
     expect(monitor.snapshot().pin).toBe("s1")
+  })
+
+  test("a busy session with no open work stalls after the threshold", async () => {
+    const alerts: string[] = []
+    const { monitor, clock } = await setup({ onAlert: (alert) => alerts.push(alert.state) })
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    clock.advance(180_000)
+    monitor.tick()
+    expect(monitor.snapshot().status).toBe("stalled")
+    expect(alerts).toEqual(["stalled"])
+    monitor.handleEvent(event("session.text.delta", { sessionID: "s1" }, clock.now()))
+    monitor.tick()
+    expect(monitor.snapshot().status).toBe("working")
+  })
+
+  test("a long-running command stays running past the stall threshold", async () => {
+    const { monitor, clock } = await setup()
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    monitor.handleEvent(event("session.tool.input.started", { sessionID: "s1", id: "c1", name: "bash" }))
+    monitor.handleEvent(
+      event("session.tool.called", { sessionID: "s1", id: "c1", input: { command: "bun run build" } }),
+    )
+    clock.advance(300_000)
+    monitor.tick()
+    expect(monitor.snapshot().status).toBe("working")
+    monitor.handleEvent(event("session.tool.success", { sessionID: "s1", id: "c1", content: [] }))
+    monitor.handleEvent(event("session.execution.succeeded", { sessionID: "s1" }))
+    expect(monitor.snapshot().status).toBe("waiting")
+  })
+
+  test("three identical failures produce one loop alert", async () => {
+    const alerts: string[] = []
+    const { monitor } = await setup({ onAlert: (alert) => alerts.push(alert.state) })
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    for (let index = 0; index < 3; index++) {
+      const id = `c${index}`
+      monitor.handleEvent(event("session.tool.input.started", { sessionID: "s1", id, name: "bash" }))
+      monitor.handleEvent(
+        event("session.tool.called", { sessionID: "s1", id, input: { command: "bun test" } }),
+      )
+      monitor.handleEvent(event("session.tool.failed", { sessionID: "s1", id, error: { message: "failed" } }))
+    }
+    expect(monitor.snapshot().status).toBe("looping")
+    expect(monitor.snapshot().attention).toContain("Repeated failure 3x")
+    expect(alerts).toEqual(["looping"])
+  })
+
+  test("a focused waiting transition does not alert and does not catch up later", async () => {
+    const alerts: string[] = []
+    const { monitor } = await setup({ onAlert: (alert) => alerts.push(alert.state) })
+    monitor.focus({ source: "session", sessionID: "s1", focused: true })
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    monitor.handleEvent(
+      event("permission.asked", { sessionID: "s1", id: "p1", action: "delete", resources: ["src/archive"] }),
+    )
+    expect(monitor.snapshot().status).toBe("waiting")
+    expect(alerts).toEqual([])
+    monitor.focus({ source: "session", sessionID: "s1", focused: false })
+    monitor.tick()
+    expect(alerts).toEqual([])
   })
 
   test("feed emissions are throttled until flushed", async () => {

@@ -69,6 +69,7 @@ export default Plugin.define({
     }
 
     await monitor.load()
+    monitor.start()
 
     const abort = new AbortController()
     void (async () => {
