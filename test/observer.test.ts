@@ -118,6 +118,26 @@ describe("Monitor event ingestion", () => {
     expect(monitor.snapshot().status).toBe("working")
   })
 
+  test("tool activity becomes an intent-level step in the feed", async () => {
+    const { monitor, clock } = await setup()
+    for (const [index, file] of ["a.ts", "b.ts", "c.ts"].entries()) {
+      const id = `r${index}`
+      monitor.handleEvent(event("session.tool.input.started", { sessionID: "s1", id, name: "read" }))
+      monitor.handleEvent(event("session.tool.called", {
+        sessionID: "s1",
+        id,
+        input: { filePath: `src/archive/${file}` },
+      }))
+      monitor.handleEvent(event("session.tool.success", { sessionID: "s1", id, content: [] }))
+      clock.advance(1_000)
+    }
+    const steps = monitor.snapshot().steps
+    expect(steps).toHaveLength(1)
+    expect(steps[0]?.label).toBe("Reading archive")
+    expect(steps[0]?.files).toHaveLength(3)
+    expect(steps[0]?.outcome).toBe("3 files")
+  })
+
   test("a model step is tracked until it ends", async () => {
     const { monitor } = await setup()
     monitor.handleEvent(event("session.step.started", { sessionID: "s1", assistantMessageID: "m1" }))

@@ -2,6 +2,7 @@ import type { FeedAlert, FeedSession, FeedSnapshot, FeedStatus } from "../rpc.ts
 import type { MonitorConfig } from "../config.ts"
 import { emptyFeed } from "./feed.ts"
 import { clearPin, loadPin, savePin, type PinRecord, type PinStorage } from "./pin.ts"
+import { StepGrouper } from "./step-grouper.ts"
 
 export interface SessionSummary {
   id: string
@@ -118,6 +119,7 @@ export class Monitor {
   private turnEnded = false
   private retryAttempt = 0
   private feedTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly grouper: StepGrouper
 
   constructor(deps: MonitorDeps) {
     this.session = deps.session
@@ -127,6 +129,7 @@ export class Monitor {
     this.onFeed = deps.onFeed ?? (() => {})
     this.onAlert = deps.onAlert ?? (() => {})
     this.feed = emptyFeed(this.now())
+    this.grouper = new StepGrouper(deps.config.stepGapMs)
   }
 
   async load(): Promise<FeedSnapshot> {
@@ -184,6 +187,7 @@ export class Monitor {
       this.busy = false
       this.turnEnded = false
       this.retryAttempt = 0
+      this.grouper.reset()
     }
 
     this.feed.session = { id: info.id, title: info.title ?? info.id }
@@ -197,6 +201,7 @@ export class Monitor {
   async unwatch(): Promise<void> {
     this.pin = null
     this.watchedSessions.clear()
+    this.grouper.reset()
     await clearPin(this.storage)
     this.feed = emptyFeed(this.now())
     this.emitFeed()
@@ -263,6 +268,8 @@ export class Monitor {
       if (!this.watchedSessions.has(sessionID)) return
       this.watchedSessions.delete(sessionID)
       if (this.pin?.sessionID === sessionID) {
+        this.grouper.flush(eventAt)
+        this.feed.steps = this.grouper.getSteps()
         this.feed.status = "ended"
         this.feed.attention = "Session ended"
         this.emitFeed()
@@ -309,7 +316,7 @@ export class Monitor {
         this.lastError = ""
         this.retryAttempt = 0
         this.openModelStep = null
-        this.recompute()
+        this.commitSteps(eventAt, true)
         return
 
       case "session.execution.succeeded":
@@ -318,7 +325,7 @@ export class Monitor {
         this.busy = false
         this.openTools.clear()
         this.openModelStep = null
-        this.recompute()
+        this.commitSteps(eventAt, true)
         return
 
       case "session.execution.failed":
@@ -328,7 +335,7 @@ export class Monitor {
         this.lastError = errorLine(data.error)
         this.openTools.clear()
         this.openModelStep = null
-        this.recompute()
+        this.commitSteps(eventAt, true)
         return
 
       case "session.execution.interrupted":
@@ -337,7 +344,7 @@ export class Monitor {
         this.busy = false
         this.openTools.clear()
         this.openModelStep = null
-        this.recompute()
+        this.commitSteps(eventAt, true)
         return
 
       case "session.tool.input.started": {
@@ -350,7 +357,14 @@ export class Monitor {
           input: existing?.input,
           startedAt: existing?.startedAt ?? eventAt,
         })
-        this.recompute()
+        this.grouper.noteTool({
+          id,
+          name: this.openTools.get(id)!.name,
+          input: this.openTools.get(id)!.input,
+          at: eventAt,
+          delegated: sessionID !== this.pin?.sessionID,
+        })
+        this.commitSteps(eventAt)
         return
       }
 
@@ -364,7 +378,14 @@ export class Monitor {
           input: data.input,
           startedAt: existing?.startedAt ?? eventAt,
         })
-        this.recompute()
+        this.grouper.noteTool({
+          id,
+          name: this.openTools.get(id)!.name,
+          input: this.openTools.get(id)!.input,
+          at: eventAt,
+          delegated: sessionID !== this.pin?.sessionID,
+        })
+        this.commitSteps(eventAt)
         return
       }
 
@@ -373,8 +394,9 @@ export class Monitor {
         const id = text(data.id)
         if (!id) return
         if (event.type === "session.tool.failed") this.lastError = errorLine(data.error)
+        this.grouper.noteOutcome(id, event.type === "session.tool.success", eventAt)
         this.openTools.delete(id)
-        this.recompute()
+        this.commitSteps(eventAt)
         return
       }
 
@@ -390,7 +412,13 @@ export class Monitor {
       case "session.step.failed":
         this.openModelStep = null
         if (event.type === "session.step.failed") this.lastError = errorLine(data.error)
-        this.recompute()
+        if (Array.isArray(data.files)) {
+          this.grouper.noteFiles(
+            data.files.filter((item): item is string => typeof item === "string"),
+            eventAt,
+          )
+        }
+        this.commitSteps(eventAt)
         return
 
       case "session.text.ended":
@@ -476,7 +504,7 @@ export class Monitor {
     return "idle"
   }
 
-  private recompute(emit = true): void {
+  private applyStatus(): boolean {
     const status = this.deriveStatus()
     const attention = this.summary()
     const changed = this.feed.status !== status || this.feed.attention !== attention
@@ -486,8 +514,20 @@ export class Monitor {
       attention,
       updatedAt: this.now(),
     }
-    if (changed && emit) this.emitFeed()
-    else if (changed) this.queueFeed()
+    return changed
+  }
+
+  private recompute(emit = true): void {
+    if (!this.applyStatus()) return
+    if (emit) this.emitFeed()
+    else this.queueFeed()
+  }
+
+  private commitSteps(at: number, flush = false): void {
+    if (flush) this.grouper.flush(at)
+    this.feed.steps = this.grouper.getSteps()
+    this.applyStatus()
+    this.emitFeed()
   }
 
   emitFeed(): void {

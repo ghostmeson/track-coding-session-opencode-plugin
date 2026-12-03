@@ -1,0 +1,95 @@
+import { describe, expect, test } from "bun:test"
+import { StepGrouper } from "../src/monitor/step-grouper.ts"
+
+function read(grouper: StepGrouper, id: string, file: string, at: number, delegated = false) {
+  grouper.noteTool({ id, name: "read", input: { filePath: file }, at, delegated })
+}
+
+describe("StepGrouper", () => {
+  test("three reads in one area become one step with three files", () => {
+    const grouper = new StepGrouper(90_000)
+    read(grouper, "r1", "src/archive/a.ts", 0)
+    read(grouper, "r2", "src/archive/b.ts", 10_000)
+    read(grouper, "r3", "src/archive/c.ts", 20_000)
+    grouper.noteOutcome("r1", true, 10_000)
+    grouper.noteOutcome("r2", true, 20_000)
+    grouper.noteOutcome("r3", true, 30_000)
+    const steps = grouper.getSteps()
+    expect(steps).toHaveLength(1)
+    expect(steps[0]?.label).toBe("Reading archive")
+    expect(steps[0]?.files).toHaveLength(3)
+    expect(steps[0]?.outcome).toBe("3 files")
+  })
+
+  test("a read followed by an edit in the same area is two steps", () => {
+    const grouper = new StepGrouper(90_000)
+    read(grouper, "r1", "src/archive/a.ts", 0)
+    grouper.noteTool({ id: "e1", name: "edit", input: { filePath: "src/archive/a.ts" }, at: 1_000 })
+    grouper.noteOutcome("r1", true, 1_000)
+    grouper.noteOutcome("e1", true, 2_000)
+    const steps = grouper.getSteps()
+    expect(steps.map((step) => step.category)).toEqual(["read", "edit"])
+  })
+
+  test("edits in two areas are two steps", () => {
+    const grouper = new StepGrouper(90_000)
+    grouper.noteTool({ id: "e1", name: "edit", input: { filePath: "src/archive/a.ts" }, at: 0 })
+    grouper.noteTool({ id: "e2", name: "edit", input: { filePath: "src/cli/b.ts" }, at: 1_000 })
+    expect(grouper.getSteps().map((step) => step.hint)).toEqual(["src/archive", "src/cli"])
+  })
+
+  test("a failed command records a failed outcome", () => {
+    const grouper = new StepGrouper(90_000)
+    grouper.noteTool({ id: "c1", name: "bash", input: { command: "bun test" }, at: 0 })
+    grouper.noteOutcome("c1", false, 1_000)
+    expect(grouper.getSteps()[0]?.outcome).toBe("failed")
+    expect(grouper.getSteps()[0]?.label).toBe("Running tests")
+  })
+
+  test("an open command has no completion outcome until it closes", () => {
+    const grouper = new StepGrouper(90_000)
+    grouper.noteTool({ id: "c1", name: "bash", input: { command: "bun run build" }, at: 0 })
+    expect(grouper.getCurrentStep()?.outcome).toBe("")
+    grouper.flush(2_000)
+    expect(grouper.getSteps()[0]?.outcome).toBe("done")
+  })
+
+  test("a child-session step carries the delegated marker", () => {
+    const grouper = new StepGrouper(90_000)
+    read(grouper, "r1", "src/archive/a.ts", 0, true)
+    expect(grouper.getSteps()[0]?.delegated).toBe(true)
+  })
+
+  test("a gap over the inactivity window starts a new step", () => {
+    const grouper = new StepGrouper(90_000)
+    read(grouper, "r1", "src/archive/a.ts", 0)
+    read(grouper, "r2", "src/archive/b.ts", 91_000)
+    expect(grouper.getSteps()).toHaveLength(2)
+  })
+
+  test("the timeline keeps every step for the watch period", () => {
+    const grouper = new StepGrouper(90_000)
+    for (let index = 0; index < 250; index++) {
+      grouper.noteTool({
+        id: `t${index}`,
+        name: "edit",
+        input: { filePath: `src/area-${index}/file.ts` },
+        at: index * 1_000,
+      })
+      grouper.flush(index * 1_000)
+    }
+    expect(grouper.getSteps()).toHaveLength(250)
+  })
+
+  test("an unknown tool falls back to its name", () => {
+    const grouper = new StepGrouper(90_000)
+    grouper.noteTool({ id: "x1", name: "custom_tool", input: {}, at: 0 })
+    expect(grouper.getSteps()[0]?.label).toBe("Using custom_tool")
+  })
+
+  test("step files normalize absolute paths", () => {
+    const grouper = new StepGrouper(90_000)
+    read(grouper, "r1", "/Users/me/project/src/archive/a.ts", 0)
+    expect(grouper.getSteps()[0]?.files).toEqual(["src/archive/a.ts"])
+  })
+})
