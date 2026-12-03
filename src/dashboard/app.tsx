@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import { Box, Text, useApp, useInput, useWindowSize } from "ink"
+import { terminalIsFrontmost } from "../focus.ts"
 import { emptyFeed } from "../monitor/feed.ts"
 import type { FeedAlert, FeedSnapshot } from "../rpc.ts"
 import { DashboardClient, type DashboardConnection } from "./client.ts"
@@ -30,6 +31,7 @@ export function App({ location, clientID, initialFeed }: AppProps) {
   const [scroll, setScroll] = useState(0)
   const [now, setNow] = useState(Date.now())
   const focusTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const focusSent = useRef(false)
 
   const client = useMemo(
     () =>
@@ -38,7 +40,7 @@ export function App({ location, clientID, initialFeed }: AppProps) {
         clientID,
         onFeed: setFeed,
         onAlert: (alert: FeedAlert) => {
-          void notifyAlert(alert)
+          if (!focusSent.current) void notifyAlert(alert)
         },
         onStatus: setConnection,
       }),
@@ -58,7 +60,10 @@ export function App({ location, clientID, initialFeed }: AppProps) {
   useEffect(() => {
     return () => {
       if (focusTimer.current) clearTimeout(focusTimer.current)
-      client.setFocus(false)
+      if (focusSent.current) {
+        focusSent.current = false
+        client.setFocus(false)
+      }
     }
   }, [client])
 
@@ -73,18 +78,27 @@ export function App({ location, clientID, initialFeed }: AppProps) {
     visible,
   })
 
+  const setFocusFalse = () => {
+    if (!focusSent.current) return
+    focusSent.current = false
+    client.setFocus(false)
+  }
+
   const markInput = () => {
-    client.setFocus(true)
     if (focusTimer.current) clearTimeout(focusTimer.current)
-    focusTimer.current = setTimeout(() => client.setFocus(false), 30_000)
+    focusTimer.current = setTimeout(setFocusFalse, 30_000)
+    if (focusSent.current) return
+    focusSent.current = true
+    client.setFocus(true)
   }
 
   useInput((input, key) => {
-    markInput()
     if (input === "q" || key.escape) {
+      setFocusFalse()
       exit()
       return
     }
+    markInput()
     if (key.upArrow) setScroll((value) => value + 1)
     if (key.downArrow) setScroll((value) => Math.max(0, value - 1))
     if (key.pageUp) setScroll((value) => value + visible)
@@ -93,6 +107,16 @@ export function App({ location, clientID, initialFeed }: AppProps) {
     if (input === "G") setScroll(0)
     if (input === "r") client.resync()
   })
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void terminalIsFrontmost({ termProgram: process.env.TERM_PROGRAM }).then((focused) => {
+        if (focused) markInput()
+        else setFocusFalse()
+      })
+    }, 5_000)
+    return () => clearInterval(timer)
+  }, [])
 
   return (
     <Box flexDirection="column" paddingX={1}>

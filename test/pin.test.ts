@@ -60,7 +60,6 @@ describe("Monitor pin and presence", () => {
       ],
     })
     await monitor.watch("s1", "/project")
-    monitor.updateFeed({ headline: "Old headline" })
     const snapshot = await monitor.watch("s2", "/project")
     expect(snapshot.pin).toBe("s2")
     expect(snapshot.session?.title).toBe("Fix imports")
@@ -132,7 +131,7 @@ describe("Monitor pin and presence", () => {
     const { monitor } = makeMonitor()
     await monitor.watch("s1", "/project")
     const before = monitor.snapshot().revision
-    monitor.updateFeed({ headline: "New headline" })
+    monitor.attach("dashboard")
     expect(monitor.snapshot().revision).toBeGreaterThan(before)
   })
 })

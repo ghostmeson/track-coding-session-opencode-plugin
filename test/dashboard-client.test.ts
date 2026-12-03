@@ -104,6 +104,29 @@ describe("DashboardClient", () => {
     client.stop()
   })
 
+  test("a primary dashboard forwards alerts", async () => {
+    const fake = fakeApi()
+    const alerts: FeedAlert[] = []
+    const client = new DashboardClient({
+      onFeed: () => {},
+      onAlert: (alert) => alerts.push(alert),
+      onStatus: () => {},
+      connect: async () => ({ api: fake.api, close: () => {} }),
+    })
+    await client.startOnce()
+    const alert: FeedAlert = {
+      id: "a1",
+      state: "waiting",
+      title: "Build archive — waiting",
+      body: "Permission requested",
+      sessionLabel: "Build archive",
+      at: 1,
+    }
+    fake.listeners["alert"]?.({ data: { alert } })
+    expect(alerts).toEqual([alert])
+    client.stop()
+  })
+
   test("reports focus and resyncs on demand", async () => {
     const fake = fakeApi()
     const client = new DashboardClient({
@@ -119,6 +142,34 @@ describe("DashboardClient", () => {
     client.resync()
     expect(fake.stateCalls()).toBe(2)
     client.stop()
+  })
+
+  test("cleanup keeps going when an unsubscribe throws", async () => {
+    const fake = fakeApi()
+    let closed = 0
+    let detached = 0
+    fake.api.events.on = ((name: string) => {
+      if (name === "feed.updated") {
+        return () => {
+          throw new Error("socket already gone")
+        }
+      }
+      return () => {}
+    }) as MonitorApi["events"]["on"]
+    fake.api.detach = async () => {
+      detached += 1
+    }
+
+    const client = new DashboardClient({
+      onFeed: () => {},
+      onAlert: () => {},
+      onStatus: () => {},
+      connect: async () => ({ api: fake.api, close: () => (closed += 1) }),
+    })
+    await client.startOnce()
+    expect(() => client.stop()).not.toThrow()
+    expect(closed).toBe(1)
+    expect(detached).toBe(1)
   })
 
   test("rejects a failed initial snapshot", async () => {

@@ -54,6 +54,10 @@ describe("HeadlineWriter", () => {
       await writer.maybeGenerate(input({ currentStep: "Running tests" }), 1_061_000),
     ).toBe("Building archive export")
     expect(fake.calls()).toBe(2)
+    expect(
+      await writer.maybeGenerate(input({ currentStep: "Running tests" }), 1_122_000),
+    ).toBeNull()
+    expect(fake.calls()).toBe(2)
   })
 
   test("invalid model output falls back and allows a retry", async () => {
@@ -77,9 +81,18 @@ describe("HeadlineWriter", () => {
     expect(calls).toBe(2)
   })
 
-  test("keeps the last valid headline", async () => {
-    const writer = new HeadlineWriter(model, 60_000, generator("Building archive export"))
+  test("keeps the last valid headline after an invalid or failed generation", async () => {
+    let calls = 0
+    const writer = new HeadlineWriter(model, 60_000, {
+      generate: async () => {
+        calls += 1
+        if (calls === 1) return { text: "Building archive export" }
+        throw new Error("provider down")
+      },
+    })
     await writer.maybeGenerate(input(), 1_000_000)
+    expect(writer.getLastHeadline()).toBe("Building archive export")
+    await writer.maybeGenerate(input({ currentStep: "Running tests" }), 1_061_000)
     expect(writer.getLastHeadline()).toBe("Building archive export")
   })
 })
@@ -92,7 +105,10 @@ describe("headline prompt", () => {
     expect(prompt).toContain("src/archive/a.ts")
     expect(prompt).toContain("I will add the archive export.")
     expect(prompt).not.toContain("file contents")
-    expect(headlineDigest(input())).toBe(headlineDigest(input()))
+    expect(headlineDigest(input({ sessionTitle: "Other" }))).not.toBe(headlineDigest(input()))
+    expect(headlineDigest(input({ files: ["src/cli/b.ts"] }))).not.toBe(headlineDigest(input()))
+    expect(headlineDigest(input({ status: "waiting" }))).not.toBe(headlineDigest(input()))
+    expect(headlineDigest(input({ lastAssistantLine: "Different" }))).not.toBe(headlineDigest(input()))
   })
 })
 

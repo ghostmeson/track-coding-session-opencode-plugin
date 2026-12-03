@@ -6,7 +6,6 @@ export interface ToolClassification {
   label: string
   hint: string
   files: string[]
-  delegatedHint: string
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -102,7 +101,6 @@ export function classifyTool(name: string, input: unknown): ToolClassification {
       label: `Reading ${humanize(area)}`,
       hint: firstPath || "files",
       files,
-      delegatedHint: description,
     }
   }
   if (["grep", "glob", "list", "find", "search"].includes(tool)) {
@@ -113,7 +111,6 @@ export function classifyTool(name: string, input: unknown): ToolClassification {
       label: `Searching ${humanize(area)}`,
       hint: pattern || firstPath || "workspace",
       files,
-      delegatedHint: description,
     }
   }
   if (["edit", "write", "patch", "apply_patch", "create", "multiedit"].includes(tool)) {
@@ -124,7 +121,6 @@ export function classifyTool(name: string, input: unknown): ToolClassification {
       label: `Writing ${humanize(area)}`,
       hint: firstPath || "files",
       files,
-      delegatedHint: description,
     }
   }
   if (["bash", "shell", "exec", "terminal", "command"].includes(tool)) {
@@ -135,7 +131,6 @@ export function classifyTool(name: string, input: unknown): ToolClassification {
       label: family.label,
       hint: command ? command.slice(0, 100) : family.label,
       files,
-      delegatedHint: description,
     }
   }
   if (["task", "agent", "delegate", "subagent"].includes(tool)) {
@@ -146,7 +141,6 @@ export function classifyTool(name: string, input: unknown): ToolClassification {
       label: "Delegating work",
       hint: area,
       files,
-      delegatedHint: area,
     }
   }
   if (tool === "skill") {
@@ -157,7 +151,6 @@ export function classifyTool(name: string, input: unknown): ToolClassification {
       label: `Loading ${humanize(area)}`,
       hint: area,
       files,
-      delegatedHint: description,
     }
   }
   if (tool.startsWith("todo")) {
@@ -167,7 +160,6 @@ export function classifyTool(name: string, input: unknown): ToolClassification {
       label: "Updating the task plan",
       hint: "task plan",
       files,
-      delegatedHint: description,
     }
   }
 
@@ -177,6 +169,5 @@ export function classifyTool(name: string, input: unknown): ToolClassification {
     label: `Using ${tool || "tool"}`,
     hint: name,
     files,
-    delegatedHint: description,
   }
 }

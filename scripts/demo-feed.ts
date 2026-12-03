@@ -34,7 +34,15 @@ function print(label: string, snapshot: FeedSnapshot, connection: Connection = "
   if (view.banner) console.log(view.banner)
   console.log(`${view.headline} ${view.badge}`)
   if (view.attention) console.log(view.attention)
-  for (const line of view.timeline) console.log(line.rendered)
+  for (const line of view.timeline) {
+    const parts = [line.time]
+    if (line.delegated) parts.push("delegated")
+    parts.push(line.label)
+    if (line.hint) parts.push(`· ${line.hint}`)
+    if (line.outcome) parts.push(`— ${line.outcome}`)
+    if (line.current && line.elapsed) parts.push(`(${line.elapsed})`)
+    console.log(parts.join(" "))
+  }
   console.log(view.footer)
 }
 

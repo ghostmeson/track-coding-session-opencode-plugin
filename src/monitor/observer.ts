@@ -1,4 +1,4 @@
-import type { FeedAlert, FeedSession, FeedSnapshot, FeedStatus } from "../rpc.ts"
+import type { FeedAlert, FeedSnapshot, FeedStatus } from "../rpc.ts"
 import type { MonitorConfig } from "../config.ts"
 import { evaluateAttention, FailureTracker, failureSignature, type AttentionResult } from "./attention.ts"
 import { emptyFeed } from "./feed.ts"
@@ -34,26 +34,26 @@ export interface MonitorDeps {
   generate?: TextGenerator
 }
 
-export interface OpenTool {
+interface OpenTool {
   id: string
   name: string
   input?: unknown
   startedAt: number
 }
 
-export interface OpenModelStep {
+interface OpenModelStep {
   id: string
   startedAt: number
 }
 
-export interface PendingPermission {
+interface PendingPermission {
   id: string
   action: string
   resources: string[]
   message?: string
 }
 
-export interface PendingForm {
+interface PendingForm {
   id: string
   title: string
 }
@@ -110,7 +110,6 @@ export class Monitor {
   private activeSessionID: string | null = null
   private sessionFocused = false
   private dashboardFocus = new Map<string, boolean>()
-  private lastAlert: { key: string; state: string } | null = null
   private watchedSessions = new Set<string>()
   private openTools = new Map<string, OpenTool>()
   private openModelStep: OpenModelStep | null = null
@@ -231,53 +230,6 @@ export class Monitor {
     this.emitFeed()
   }
 
-  getPin(): PinRecord | null {
-    return this.pin
-  }
-
-  getFeed(): FeedSnapshot {
-    return this.feed
-  }
-
-  getConfig(): MonitorConfig {
-    return this.config
-  }
-
-  getOpenTools(): ReadonlyMap<string, OpenTool> {
-    return this.openTools
-  }
-
-  getOpenModelStep(): OpenModelStep | null {
-    return this.openModelStep
-  }
-
-  getPending(): { permission: PendingPermission | null; form: PendingForm | null } {
-    return { permission: this.pendingPermission, form: this.pendingForm }
-  }
-
-  getLastEventAt(): number {
-    return this.lastEventAt
-  }
-
-  isWatched(sessionID: string): boolean {
-    return this.watchedSessions.has(sessionID)
-  }
-
-  updateFeed(patch: Partial<FeedSnapshot>, emit = true): void {
-    this.feed = { ...this.feed, ...patch, updatedAt: this.now() }
-    if (emit) this.emitFeed()
-  }
-
-  setStatus(status: FeedStatus, attention?: string, emit = true): void {
-    this.feed = {
-      ...this.feed,
-      status,
-      attention: attention === undefined ? this.feed.attention : attention,
-      updatedAt: this.now(),
-    }
-    if (emit) this.emitFeed()
-  }
-
   handleEvent(event: MonitorEvent): void {
     const data = record(event.data)
     const eventAt = number(event.created) ?? this.now()
@@ -292,7 +244,7 @@ export class Monitor {
       if (!this.watchedSessions.has(sessionID)) return
       this.watchedSessions.delete(sessionID)
       if (this.pin?.sessionID === sessionID) {
-        this.grouper.flush(eventAt)
+        this.grouper.flush()
         this.feed.steps = this.grouper.getSteps()
         this.feed.status = "ended"
         this.feed.attention = "Session ended"
@@ -341,7 +293,7 @@ export class Monitor {
         this.retryAttempt = 0
         this.openModelStep = null
         this.failures.success()
-        this.commitSteps(eventAt, true)
+        this.commitSteps(true)
         return
 
       case "session.execution.succeeded":
@@ -351,7 +303,7 @@ export class Monitor {
         this.openTools.clear()
         this.openModelStep = null
         this.failures.success()
-        this.commitSteps(eventAt, true)
+        this.commitSteps(true)
         return
 
       case "session.execution.failed":
@@ -361,7 +313,7 @@ export class Monitor {
         this.lastError = errorLine(data.error)
         this.openTools.clear()
         this.openModelStep = null
-        this.commitSteps(eventAt, true)
+        this.commitSteps(true)
         return
 
       case "session.execution.interrupted":
@@ -370,7 +322,7 @@ export class Monitor {
         this.busy = false
         this.openTools.clear()
         this.openModelStep = null
-        this.commitSteps(eventAt, true)
+        this.commitSteps(true)
         return
 
       case "session.tool.input.started": {
@@ -390,7 +342,7 @@ export class Monitor {
           at: eventAt,
           delegated: sessionID !== this.pin?.sessionID,
         })
-        this.commitSteps(eventAt)
+        this.commitSteps()
         return
       }
 
@@ -411,7 +363,7 @@ export class Monitor {
           at: eventAt,
           delegated: sessionID !== this.pin?.sessionID,
         })
-        this.commitSteps(eventAt)
+        this.commitSteps()
         return
       }
 
@@ -428,7 +380,7 @@ export class Monitor {
         }
         this.grouper.noteOutcome(id, event.type === "session.tool.success", eventAt)
         this.openTools.delete(id)
-        this.commitSteps(eventAt)
+        this.commitSteps()
         return
       }
 
@@ -450,7 +402,7 @@ export class Monitor {
             eventAt,
           )
         }
-        this.commitSteps(eventAt)
+        this.commitSteps()
         return
 
       case "session.text.ended":
@@ -463,7 +415,7 @@ export class Monitor {
       case "session.text.delta":
       case "session.step.first-token":
       case "session.step.streamed":
-        this.recompute(false)
+        if (this.feed.status === "stalled") this.recompute(false)
         return
 
       case "permission.asked":
@@ -513,27 +465,37 @@ export class Monitor {
     if (!parentID || !sessionID) return
     if (this.pin?.sessionID === parentID || this.watchedSessions.has(parentID)) {
       this.watchedSessions.add(sessionID)
+      if (this.watchedSessions.size > 500) {
+        const oldest = this.watchedSessions.values().next().value
+        if (oldest && oldest !== this.pin?.sessionID) this.watchedSessions.delete(oldest)
+      }
     }
   }
 
   private lastStepLabel(): string {
-    return this.grouper.getCurrentStep()?.label ?? this.grouper.getSteps().at(-1)?.label ?? "unknown"
+    return this.grouper.getLastStep()?.label ?? "unknown"
   }
 
-  private headlineInput(): HeadlineInput {
-    const steps = this.grouper.getSteps()
+  private headlineInput(steps = this.grouper.getSteps()): HeadlineInput {
+    const files: string[] = []
+    for (let index = steps.length - 1; index >= 0 && files.length < 10; index--) {
+      for (const file of steps[index]!.files) {
+        if (!files.includes(file)) files.push(file)
+        if (files.length >= 10) break
+      }
+    }
     return {
       sessionTitle: this.feed.session?.title ?? "",
       currentStep: this.grouper.getCurrentStep()?.label ?? "",
       recentSteps: steps.slice(-5).map((step) => step.label),
-      files: [...new Set(steps.flatMap((step) => step.files))].slice(-10),
+      files,
       lastAssistantLine: this.lastAssistantLine,
       status: this.feed.status,
     }
   }
 
-  private refreshHeadline(): void {
-    const input = this.headlineInput()
+  private refreshHeadline(steps = this.grouper.getSteps()): void {
+    const input = this.headlineInput(steps)
     const fallback = this.headlines.fallback(input)
     if (!this.headlines.getLastHeadline() && this.feed.headline !== fallback) {
       this.feed.headline = fallback
@@ -598,17 +560,19 @@ export class Monitor {
     const status = this.deriveStatus()
     const attention = this.summary(status)
     const changed = this.feed.status !== status || this.feed.attention !== attention
-    this.feed = {
-      ...this.feed,
-      status,
-      attention,
-      updatedAt: this.now(),
+    if (changed) {
+      this.feed = {
+        ...this.feed,
+        status,
+        attention,
+      }
     }
     this.maybeNotify()
     return changed
   }
 
   private maybeNotify(): void {
+    if (!this.config.notifications) return
     const alert = this.notifications.decide({
       state: this.feed.status,
       focus: this.hasPositiveFocus(),
@@ -637,15 +601,20 @@ export class Monitor {
     else this.queueFeed()
   }
 
-  private commitSteps(at: number, flush = false): void {
-    if (flush) this.grouper.flush(at)
-    this.feed.steps = this.grouper.getSteps()
+  private commitSteps(flush = false): void {
+    if (flush) this.grouper.flush()
+    const steps = this.grouper.getSteps()
+    this.feed.steps = steps
     this.applyStatus()
     this.emitFeed()
-    this.refreshHeadline()
+    this.refreshHeadline(steps)
   }
 
   emitFeed(): void {
+    if (this.feedTimer) {
+      clearTimeout(this.feedTimer)
+      this.feedTimer = null
+    }
     this.revision += 1
     this.feed = { ...this.feed, updatedAt: this.now() }
     this.onFeed(this.snapshotInternal())
@@ -657,14 +626,6 @@ export class Monitor {
       this.feedTimer = null
       this.emitFeed()
     }, delay)
-  }
-
-  flushFeed(): void {
-    if (this.feedTimer) {
-      clearTimeout(this.feedTimer)
-      this.feedTimer = null
-    }
-    this.emitFeed()
   }
 
   stop(): void {
@@ -679,16 +640,7 @@ export class Monitor {
   }
 
   emitAlert(alert: FeedAlert): void {
-    this.lastAlert = { key: alert.id, state: alert.state }
     this.onAlert(alert)
-  }
-
-  getLastAlert(): { key: string; state: string } | null {
-    return this.lastAlert
-  }
-
-  clearLastAlert(): void {
-    this.lastAlert = null
   }
 
   focus(input: {

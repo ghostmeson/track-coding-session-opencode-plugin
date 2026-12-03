@@ -61,6 +61,8 @@ export class DashboardClient {
   private pollTimer: ReturnType<typeof setInterval> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private stopped = false
+  private connecting = false
+  private generation = 0
   private primary = false
   private revision = -1
   private backoff = 1_000
@@ -77,6 +79,7 @@ export class DashboardClient {
 
   stop(): void {
     this.stopped = true
+    this.generation += 1
     this.cleanup()
   }
 
@@ -98,9 +101,15 @@ export class DashboardClient {
       .catch(() => {})
   }
 
-  async startOnce(): Promise<void> {
+  async startOnce(generation = this.generation): Promise<void> {
+    const stale = () => this.stopped || generation !== this.generation
     const connect = this.options.connect ?? connectMonitor
     const connection = await connect(this.options.location)
+    if (stale()) {
+      connection.close()
+      return
+    }
+
     const api = connection.api
     this.api = api
     const buffered: FeedSnapshot[] = []
@@ -119,8 +128,16 @@ export class DashboardClient {
     this.unsubscribers = [offFeed, offAlert, connection.close]
 
     const attached = await api.attach({ clientID: this.clientID }, this.requestOptions())
+    if (stale()) {
+      this.cleanup()
+      return
+    }
     this.primary = attached.primary
     const snapshot = await api.state({}, this.requestOptions())
+    if (stale()) {
+      this.cleanup()
+      return
+    }
     this.applyFeed(snapshot, true)
     this.options.onStatus("live")
 
@@ -137,17 +154,22 @@ export class DashboardClient {
     this.pollTimer = setInterval(() => {
       void api
         .state({}, this.requestOptions())
-        .then((feed) => this.applyFeed(feed, true))
+        .then((feed) => {
+          if (feed.revision !== this.revision) this.applyFeed(feed, true)
+        })
         .catch(() => this.disconnect())
     }, 10_000)
     this.backoff = 1_000
   }
 
   private async run(): Promise<void> {
-    if (this.stopped) return
+    if (this.stopped || this.connecting) return
+    this.connecting = true
+    const generation = ++this.generation
     try {
-      await this.startOnce()
+      await this.startOnce(generation)
     } catch {
+      if (generation !== this.generation) return
       this.options.onStatus("disconnected")
       this.cleanup()
       if (this.stopped) return
@@ -156,23 +178,25 @@ export class DashboardClient {
         void this.run()
       }, this.backoff)
       this.backoff = Math.min(this.backoff * 2, 10_000)
+    } finally {
+      this.connecting = false
+      if (!this.stopped && generation !== this.generation) void this.run()
     }
   }
 
   private disconnect(): void {
     if (this.stopped) return
+    this.generation += 1
     this.options.onStatus("disconnected")
     this.cleanup()
-    void this.run()
+    if (!this.connecting) void this.run()
   }
 
   private cleanup(): void {
     for (const unsubscribe of this.unsubscribers) {
       try {
         unsubscribe()
-      } catch {
-        // best effort
-      }
+      } catch {}
     }
     this.unsubscribers = []
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)

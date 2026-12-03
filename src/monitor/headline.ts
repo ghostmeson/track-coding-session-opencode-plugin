@@ -41,9 +41,9 @@ export class HeadlineWriter {
 
   async maybeGenerate(input: HeadlineInput, now: number): Promise<string | null> {
     if (!this.model || !this.generator) return null
+    if (now - this.lastAt < this.intervalMs) return null
     const digest = headlineDigest(input)
     if (digest === this.lastDigest) return null
-    if (now - this.lastAt < this.intervalMs) return null
 
     this.lastAt = now
     this.lastDigest = digest

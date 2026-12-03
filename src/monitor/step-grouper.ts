@@ -13,8 +13,6 @@ interface CurrentStep {
   step: FeedStep
   key: string
   lastAt: number
-  toolIDs: Set<string>
-  classification: ToolClassification
 }
 
 export class StepGrouper {
@@ -47,6 +45,10 @@ export class StepGrouper {
     return this.current?.step ?? null
   }
 
+  getLastStep(): FeedStep | null {
+    return this.current?.step ?? this.steps.at(-1) ?? null
+  }
+
   noteTool(note: ToolNote): boolean {
     const existingID = this.toolStep.get(note.id)
     if (existingID) {
@@ -65,13 +67,12 @@ export class StepGrouper {
 
     if (this.current && this.current.key === key && note.at - this.current.lastAt < this.gapMs) {
       this.current.lastAt = note.at
-      this.current.toolIDs.add(note.id)
       this.updateStep(this.current.step, classification)
       this.toolStep.set(note.id, this.current.step.id)
       return true
     }
 
-    this.flush(note.at)
+    this.flush()
     const step: FeedStep = {
       id: `step-${++this.sequence}`,
       at: note.at,
@@ -86,8 +87,6 @@ export class StepGrouper {
       step,
       key,
       lastAt: note.at,
-      toolIDs: new Set([note.id]),
-      classification,
     }
     this.byID.set(step.id, step)
     this.toolStep.set(note.id, step.id)
@@ -115,6 +114,7 @@ export class StepGrouper {
     if (this.current?.step.id === step.id) this.current.lastAt = at
     this.toolStep.delete(id)
     this.toolName.delete(id)
+    this.releaseStep(step.id)
     return true
   }
 
@@ -129,13 +129,22 @@ export class StepGrouper {
     return step.files.length !== before
   }
 
-  flush(at: number): FeedStep | null {
+  flush(): FeedStep | null {
     if (!this.current) return null
     const step = this.current.step
     if (!step.outcome) step.outcome = "done"
     this.steps.push(step)
     this.current = null
+    this.releaseStep(step.id)
     return step
+  }
+
+  private releaseStep(stepID: string): void {
+    if (this.current?.step.id === stepID) return
+    for (const value of this.toolStep.values()) {
+      if (value === stepID) return
+    }
+    this.byID.delete(stepID)
   }
 
   private updateStep(step: FeedStep, classification: ToolClassification): void {

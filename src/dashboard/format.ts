@@ -1,4 +1,4 @@
-import type { FeedSnapshot, FeedStatus, FeedStep } from "../rpc.ts"
+import type { FeedSnapshot, FeedStatus } from "../rpc.ts"
 
 export type Connection = "live" | "disconnected"
 
@@ -18,7 +18,6 @@ export interface TimelineLine {
   delegated: boolean
   current: boolean
   elapsed: string
-  rendered: string
 }
 
 export interface DashboardView {
@@ -61,16 +60,6 @@ export function badgeFor(status: FeedStatus, connection: Connection): string {
   return `[${status.toUpperCase()}]`
 }
 
-function stepLine(step: FeedStep, current: boolean, elapsed: string): string {
-  const parts: string[] = []
-  if (step.delegated) parts.push("delegated")
-  parts.push(step.label)
-  if (step.hint) parts.push(`· ${step.hint}`)
-  if (step.outcome) parts.push(`— ${step.outcome}`)
-  if (current && elapsed) parts.push(`(${elapsed})`)
-  return `${formatTime(step.at)} ${parts.join(" ")}`
-}
-
 export function formatFeed(feed: FeedSnapshot, options: DashboardOptions): DashboardView {
   const width = Math.max(20, options.width)
   const empty = !feed.pin
@@ -97,7 +86,6 @@ export function formatFeed(feed: FeedSnapshot, options: DashboardOptions): Dashb
   const timeline = feed.steps.slice(start, end).map((step, index) => {
     const current = feed.status === "working" && start + index === feed.steps.length - 1
     const elapsed = current ? formatElapsed(Math.max(0, options.now - step.at)) : ""
-    const rendered = truncate(stepLine(step, current, elapsed), width)
     return {
       time: formatTime(step.at),
       label: step.label,
@@ -106,7 +94,6 @@ export function formatFeed(feed: FeedSnapshot, options: DashboardOptions): Dashb
       delegated: step.delegated,
       current,
       elapsed,
-      rendered,
     }
   })
   const footer = empty

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { defaultConfig } from "../src/config.ts"
+import { defaultConfig, type MonitorConfig } from "../src/config.ts"
 import { Monitor, type SessionReader, type SessionSummary } from "../src/monitor/observer.ts"
 import type { PinStorage } from "../src/monitor/pin.ts"
 import { createClock } from "./helpers/clock.ts"
@@ -35,13 +35,14 @@ async function setup(
     onFeed?: () => void
     onAlert?: (alert: import("../src/rpc.ts").FeedAlert) => void
     generate?: import("../src/monitor/headline.ts").TextGenerator
+    config?: Partial<MonitorConfig>
   } = {},
 ) {
   const clock = createClock()
   const monitor = new Monitor({
     session: sessionReader(options.sessions ?? [{ id: "s1", title: "Build archive" }]),
     storage: memoryStorage(),
-    config: defaultConfig,
+    config: { ...defaultConfig, ...options.config },
     now: () => clock.now(),
     onFeed: options.onFeed,
     onAlert: options.onAlert,
@@ -69,11 +70,9 @@ describe("Monitor event ingestion", () => {
     const { monitor } = await setup()
     monitor.handleEvent(event("session.tool.input.started", { sessionID: "s1", id: "t1", name: "bash" }))
     monitor.handleEvent(event("session.tool.called", { sessionID: "s1", id: "t1", input: { command: "bun test" } }))
-    const tool = monitor.getOpenTools().get("t1")
-    expect(tool?.name).toBe("bash")
-    expect(tool?.input).toEqual({ command: "bun test" })
+    expect(monitor.snapshot().steps[0]).toMatchObject({ label: "Running tests", hint: "bun test" })
     monitor.handleEvent(event("session.tool.success", { sessionID: "s1", id: "t1", content: [] }))
-    expect(monitor.getOpenTools().size).toBe(0)
+    expect(monitor.snapshot().steps[0]?.outcome).toBe("passed")
   })
 
   test("a successful turn waits for input with the last assistant line", async () => {
@@ -150,10 +149,9 @@ describe("Monitor event ingestion", () => {
   test("a model step is tracked until it ends", async () => {
     const { monitor } = await setup()
     monitor.handleEvent(event("session.step.started", { sessionID: "s1", assistantMessageID: "m1" }))
-    expect(monitor.getOpenModelStep()?.id).toBe("m1")
     expect(monitor.snapshot().status).toBe("working")
     monitor.handleEvent(event("session.step.ended", { sessionID: "s1", assistantMessageID: "m1" }))
-    expect(monitor.getOpenModelStep()).toBeNull()
+    expect(monitor.snapshot().status).toBe("idle")
   })
 
   test("retry status is working with a retry line", async () => {
@@ -178,7 +176,6 @@ describe("Monitor event ingestion", () => {
   test("child sessions are watched once their parent is pinned", async () => {
     const { monitor } = await setup()
     monitor.handleEvent(event("session.created", { sessionID: "c1", parentID: "s1" }))
-    expect(monitor.isWatched("c1")).toBe(true)
     monitor.handleEvent(event("session.execution.started", { sessionID: "c1" }))
     expect(monitor.snapshot().status).toBe("working")
   })
@@ -267,15 +264,49 @@ describe("Monitor event ingestion", () => {
     expect(seenModel).toBe("opencode/deepseek-v4.1-flash-free")
   })
 
-  test("feed emissions are throttled until flushed", async () => {
+  test("feed emissions are throttled until the timer fires", async () => {
     let feeds = 0
     const { monitor } = await setup({ onFeed: () => feeds++ })
     feeds = 0
     monitor.queueFeed(10)
     monitor.queueFeed(10)
     expect(feeds).toBe(0)
-    monitor.flushFeed()
+    await new Promise((resolve) => setTimeout(resolve, 20))
     expect(feeds).toBe(1)
     monitor.stop()
+  })
+
+  test("an immediate emission supersedes a queued throttled one", async () => {
+    let feeds = 0
+    const { monitor } = await setup({ onFeed: () => feeds++ })
+    feeds = 0
+    monitor.queueFeed(10)
+    monitor.emitFeed()
+    expect(feeds).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(feeds).toBe(1)
+    monitor.stop()
+  })
+
+  test("a no-op tick does not rewrite the update timestamp", async () => {
+    const { monitor, clock } = await setup()
+    const before = monitor.snapshot().updatedAt
+    clock.advance(5_000)
+    monitor.tick()
+    expect(monitor.snapshot().updatedAt).toBe(before)
+  })
+
+  test("notifications false suppresses actionable alerts", async () => {
+    const alerts: string[] = []
+    const { monitor } = await setup({
+      config: { notifications: false },
+      onAlert: (alert) => alerts.push(alert.state),
+    })
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    monitor.handleEvent(
+      event("permission.asked", { sessionID: "s1", id: "p1", action: "delete", resources: ["src/archive"] }),
+    )
+    expect(monitor.snapshot().status).toBe("waiting")
+    expect(alerts).toEqual([])
   })
 })

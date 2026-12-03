@@ -39,8 +39,9 @@ function fakeContext(options: {
       calls.focus.push(input)
     },
   }
+  const focus = { value: true }
   const context = {
-    options: { focusIntervalMs: 10 },
+    options: { focusIntervalMs: 10, focusProbe: async () => focus.value },
     location: { directory: "/project" },
     data: { location: { default: () => ({ directory: "/project" }) } },
     renderer: { focused: true },
@@ -56,7 +57,7 @@ function fakeContext(options: {
       },
     },
   }
-  return { context, toasts, commands, calls }
+  return { context, toasts, commands, calls, focus }
 }
 
 describe("session monitor TUI commands", () => {
@@ -105,7 +106,7 @@ describe("session monitor TUI commands", () => {
       sessionID: "s1",
       focused: true,
     })
-    fake.context.renderer.focused = false
+    fake.focus.value = false
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(fake.calls.focus.at(-1)).toMatchObject({ sessionID: "s1", focused: false })
     cleanup?.()

@@ -1,9 +1,11 @@
 import { Plugin } from "@opencode/plugin/tui"
 import type { LocationRef } from "@opencode/client"
+import { fileURLToPath } from "node:url"
+import { terminalIsFrontmost } from "./focus.ts"
 import { launchDashboard } from "./launcher.ts"
 import { MonitorRpc, type FeedSnapshot } from "./rpc.ts"
 
-const dashboardPath = new URL("./dashboard/main.tsx", import.meta.url).pathname
+const dashboardPath = fileURLToPath(new URL("./dashboard/main.tsx", import.meta.url))
 
 export default Plugin.define({
   id: "session-monitor.tui",
@@ -113,17 +115,27 @@ export default Plugin.define({
       typeof context.options.focusIntervalMs === "number" && context.options.focusIntervalMs > 0
         ? context.options.focusIntervalMs
         : 2_000
+    const focusProbe =
+      typeof context.options.focusProbe === "function"
+        ? (context.options.focusProbe as () => Promise<boolean>)
+        : () => terminalIsFrontmost({ termProgram: process.env.TERM_PROGRAM })
+    let probing = false
     const timer = setInterval(() => {
-      const ref = location()
-      const sessionID = currentSession()
-      const renderer = context.renderer as unknown as { focused?: boolean }
-      const focused = renderer.focused === true
-      const key = `${sessionID ?? ""}:${focused}`
-      if (key === lastFocusKey) return
-      lastFocusKey = key
-      void monitor
-        .focus({ source: "session", sessionID, focused }, { location: ref })
+      if (probing) return
+      probing = true
+      void focusProbe()
+        .then((focused) => {
+          const ref = location()
+          const sessionID = currentSession()
+          const key = `${sessionID ?? ""}:${focused}`
+          if (key === lastFocusKey) return
+          lastFocusKey = key
+          return monitor.focus({ source: "session", sessionID, focused }, { location: ref })
+        })
         .catch(() => {})
+        .finally(() => {
+          probing = false
+        })
     }, focusIntervalMs)
 
     return () => {

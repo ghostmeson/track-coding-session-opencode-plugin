@@ -6,19 +6,17 @@ function read(grouper: StepGrouper, id: string, file: string, at: number, delega
 }
 
 describe("StepGrouper", () => {
-  test("three reads in one area become one step with three files", () => {
+  test("a four-minute edit with actions inside the gap remains one step", () => {
     const grouper = new StepGrouper(90_000)
-    read(grouper, "r1", "src/archive/a.ts", 0)
-    read(grouper, "r2", "src/archive/b.ts", 10_000)
-    read(grouper, "r3", "src/archive/c.ts", 20_000)
-    grouper.noteOutcome("r1", true, 10_000)
-    grouper.noteOutcome("r2", true, 20_000)
-    grouper.noteOutcome("r3", true, 30_000)
-    const steps = grouper.getSteps()
-    expect(steps).toHaveLength(1)
-    expect(steps[0]?.label).toBe("Reading archive")
-    expect(steps[0]?.files).toHaveLength(3)
-    expect(steps[0]?.outcome).toBe("3 files")
+    for (let index = 0; index < 5; index++) {
+      grouper.noteTool({
+        id: `e${index}`,
+        name: "edit",
+        input: { filePath: "src/archive/a.ts" },
+        at: index * 60_000,
+      })
+    }
+    expect(grouper.getSteps()).toHaveLength(1)
   })
 
   test("a read followed by an edit in the same area is two steps", () => {
@@ -50,7 +48,7 @@ describe("StepGrouper", () => {
     const grouper = new StepGrouper(90_000)
     grouper.noteTool({ id: "c1", name: "bash", input: { command: "bun run build" }, at: 0 })
     expect(grouper.getCurrentStep()?.outcome).toBe("")
-    grouper.flush(2_000)
+    grouper.flush()
     expect(grouper.getSteps()[0]?.outcome).toBe("done")
   })
 
@@ -76,7 +74,7 @@ describe("StepGrouper", () => {
         input: { filePath: `src/area-${index}/file.ts` },
         at: index * 1_000,
       })
-      grouper.flush(index * 1_000)
+      grouper.flush()
     }
     expect(grouper.getSteps()).toHaveLength(250)
   })

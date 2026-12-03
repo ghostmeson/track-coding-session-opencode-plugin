@@ -27,12 +27,17 @@
     "ink": "latest",
     "picocolors": "latest",
     "react": "latest",
-    "solid-js": "^2.0.4"
+    "solid-js": "^1.9.0"
   },
   "devDependencies": {
     "@types/node": "latest",
     "@types/react": "latest",
     "bun-types": "latest",
     "typescript": "latest"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
   }
 }

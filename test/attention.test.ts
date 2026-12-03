@@ -40,7 +40,9 @@ describe("FailureTracker", () => {
 
 describe("evaluateAttention", () => {
   test("ended wins over everything", () => {
-    expect(attention({ ended: true, pending: true, looping: true }).status).toBe("ended")
+    expect(
+      attention({ ended: true, pending: true, looping: true, busy: true, now: 180_000 }).status,
+    ).toBe("ended")
   })
 
   test("pending input is waiting", () => {
@@ -51,8 +53,18 @@ describe("evaluateAttention", () => {
     expect(attention({ turnEnded: true, busy: false }).status).toBe("waiting")
   })
 
+  test("waiting wins over a loop that goes idle or a permission during a loop", () => {
+    expect(attention({ looping: true, turnEnded: true, busy: false }).status).toBe("waiting")
+    expect(attention({ pending: true, looping: true, busy: true }).status).toBe("waiting")
+  })
+
+  test("the stall threshold is configurable", () => {
+    expect(attention({ busy: true, now: 60_000, stallThresholdMs: 60_000 }).status).toBe("stalled")
+    expect(attention({ busy: true, now: 59_000, stallThresholdMs: 60_000 }).status).toBe("working")
+  })
+
   test("looping wins over stalled and working", () => {
-    expect(attention({ looping: true, busy: true }).status).toBe("looping")
+    expect(attention({ looping: true, busy: true, now: 180_000 }).status).toBe("looping")
   })
 
   test("retry is working, not stalled", () => {

@@ -48,6 +48,12 @@ describe("dashboard formatting", () => {
     expect(formatFeed(feed({ pin: "s1", status: "idle" }), { width: 60, now, connection: "live" }).badge).toBe(
       "[IDLE]",
     )
+    expect(formatFeed(feed({ pin: "s1", status: "stalled" }), { width: 60, now, connection: "live" }).badge).toBe(
+      "[STALLED]",
+    )
+    expect(formatFeed(feed({ pin: "s1", status: "looping" }), { width: 60, now, connection: "live" }).badge).toBe(
+      "[LOOPING]",
+    )
     const ended = formatFeed(feed({ pin: "s1", status: "ended" }), { width: 60, now, connection: "live" })
     expect(ended.banner).toBe("Session ended")
     const empty = formatFeed(feed({ pin: null, status: "idle" }), { width: 60, now, connection: "live" })
