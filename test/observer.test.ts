@@ -434,6 +434,29 @@ describe("Monitor event ingestion", () => {
     expect(monitor.snapshot().brief.now.text).not.toContain("Stale")
   })
 
+  test("pinning lists the root child page once", async () => {
+    const calls: Array<{ parentID?: string | null }> = []
+    const base = sessionReader([
+      { id: "s1", title: "Build archive" },
+      { id: "c1", parentID: "s1", title: "Implement U2" },
+    ])
+    const monitor = new Monitor({
+      session: {
+        get: base.get,
+        list: async (input) => {
+          calls.push(input ?? {})
+          return base.list!(input)
+        },
+      },
+      storage: memoryStorage(),
+      config: defaultConfig,
+      now: () => 1_000_000,
+    })
+    await monitor.watch("s1", "/project")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(calls.filter((input) => input.parentID === "s1")).toHaveLength(1)
+  })
+
   test("a busy session with no open work stalls after the threshold", async () => {
     const alerts: string[] = []
     const { monitor, clock } = await setup({ onAlert: (alert) => alerts.push(alert.state) })

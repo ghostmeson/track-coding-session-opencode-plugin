@@ -263,6 +263,7 @@ export class Monitor {
 
     const generation = ++this.pinGeneration
     let loaded = false
+    let direct: string[] = []
     try {
       const info = await this.session.get({ sessionID: pin.sessionID })
       this.rememberSession(info)
@@ -273,7 +274,7 @@ export class Monitor {
       }
       this.feed.session = { id: info.id, title: info.title ?? info.id }
       this.feed.status = "idle"
-      await this.discoverDirect(pin.sessionID)
+      direct = await this.discoverDirect(pin.sessionID)
       loaded = true
     } catch {
       this.feed.status = "ended"
@@ -284,7 +285,7 @@ export class Monitor {
     if (loaded) {
       this.commitSteps()
       void this.readEvidence(generation)
-      void this.discoverDescendants(pin.sessionID)
+      void this.discoverDescendants(direct)
     } else {
       this.emitFeed()
     }
@@ -328,10 +329,10 @@ export class Monitor {
     this.feed.session = { id: info.id, title: info.title ?? info.id }
     if (this.feed.status === "ended" || this.feed.status === "disconnected") this.feed.status = "idle"
     this.feed.attention = ""
-    await this.discoverDirect(sessionID)
+    const direct = await this.discoverDirect(sessionID)
     this.commitSteps()
     void this.readEvidence(generation)
-    void this.discoverDescendants(sessionID)
+    void this.discoverDescendants(direct)
     return this.snapshot()
   }
 
@@ -798,10 +799,10 @@ export class Monitor {
     return busy > (info.time?.idle ?? 0)
   }
 
-  private async discoverDirect(root: string): Promise<void> {
+  private async discoverDirect(root: string): Promise<string[]> {
     if (!this.session.list) {
       this.adoptKnownChildren()
-      return
+      return []
     }
     try {
       const page = await this.session.list({ parentID: root, limit: 100 })
@@ -815,8 +816,9 @@ export class Monitor {
           },
         ])
       }
+      return (page.data ?? []).map((child) => child.id).filter((id) => id !== root)
     } catch {
-      return
+      return []
     }
   }
 
@@ -844,13 +846,13 @@ export class Monitor {
     this.noteDelegation(child.id, at)
   }
 
-  private async discoverDescendants(root: string): Promise<void> {
+  private async discoverDescendants(direct: string[]): Promise<void> {
     if (!this.session.list) {
       this.adoptKnownChildren()
       return
     }
 
-    const queue = [root]
+    const queue = [...direct]
     const visited = new Set<string>()
     while (queue.length > 0 && visited.size < 500) {
       const parentID = queue.shift()!
@@ -864,7 +866,7 @@ export class Monitor {
           return
         }
         for (const child of page.data ?? []) {
-          if (!child?.id || child.id === root || child.parentID !== parentID) continue
+          if (!child?.id || child.parentID !== parentID) continue
           if (visited.has(child.id)) continue
           visited.add(child.id)
           this.adoptChild(child, parentID)
