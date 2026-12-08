@@ -308,6 +308,26 @@ describe("Monitor event ingestion", () => {
     expect(monitor.snapshot().brief.now.text).toBe("Second read task")
   })
 
+  test("live updates keep the evidence revision captured at read time", async () => {
+    let ready: () => void = () => {}
+    const settled = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    const { monitor } = await setup({
+      evidence: fakeEvidence(),
+      onFeed: (feed) => {
+        if (feed.brief.now.mode !== "reading") ready()
+      },
+    })
+    await settled
+    const revision = monitor.snapshot().brief.now.evidenceRevision
+    monitor.handleEvent(event("session.tool.input.started", { sessionID: "s1", id: "e1", name: "edit" }))
+    monitor.handleEvent(
+      event("session.tool.called", { sessionID: "s1", id: "e1", input: { filePath: "src/zip.ts" } }),
+    )
+    expect(monitor.snapshot().brief.now.evidenceRevision).toBe(revision)
+  })
+
   test("a commit discovered after the pin appears as a live milestone", async () => {
     const commits: import("../src/monitor/types.ts").Commit[] = []
     let ready: () => void = () => {}

@@ -2,7 +2,7 @@ import type { Brief, FeedAlert, FeedMilestone, FeedNotice, FeedSnapshot, FeedSta
 import type { MonitorConfig } from "../config.ts"
 import { evaluateAttention, FailureTracker, failureSignature, type AttentionResult } from "./attention.ts"
 import { BriefWriter } from "./brief.ts"
-import { briefSpans, type BriefSpan } from "./brief-prompt.ts"
+import { briefDigest, briefSpans, type BriefSpan } from "./brief-prompt.ts"
 import { ChildRegistry } from "./child-registry.ts"
 import { emptyFeed, readingBrief } from "./feed.ts"
 import { parseBackgroundResult, normalizeHistory } from "./history.ts"
@@ -173,15 +173,6 @@ function evidenceKey(
     )
     .map((step) => `${step.id}:${step.outcome}:${step.files.join(",")}:${step.paths.join(",")}`)
   return [plan.path ?? "", unitKey.join("|"), messageKey, commitKey, childKey.join("|"), stepKey.join("|"), status].join(";")
-}
-
-function reviseBrief(brief: Brief, revision: number): Brief {
-  return {
-    now: { ...brief.now, evidenceRevision: revision },
-    done: { ...brief.done, evidenceRevision: revision },
-    risk: { ...brief.risk, evidenceRevision: revision },
-    next: { ...brief.next, evidenceRevision: revision },
-  }
 }
 
 export class Monitor {
@@ -1183,15 +1174,6 @@ export class Monitor {
     )
     const deterministic = result.brief
     const previous = this.lastDeterministic
-    const changed = !previous || briefShape(previous) !== briefShape(deterministic)
-    if (changed && !options.silent) {
-      this.evidenceRevision += 1
-      result.brief = reviseBrief(result.brief, this.evidenceRevision)
-      result.milestones = result.milestones.map((milestone) => ({
-        ...milestone,
-        revision: this.evidenceRevision,
-      }))
-    }
     if (!options.silent && previous) {
       const fields = ["now", "done", "risk", "next"] as const
       const next: Brief = { ...result.brief }
@@ -1206,7 +1188,7 @@ export class Monitor {
     this.feed.brief = result.brief
     this.addMilestones(result.milestones)
     this.mergeNotices(result.notices)
-    return changed
+    return !previous || briefShape(previous) !== briefShape(deterministic)
   }
 
   private mergeNotices(notices: FeedSnapshot["notices"]): void {
@@ -1245,9 +1227,10 @@ export class Monitor {
     for (const commit of this.commits.slice(-20)) {
       spans.push({ id: `commit:${commit.hash}`, text: `${commit.subject} ${commit.files.join(" ")}` })
     }
+    const requested = briefDigest(this.feed.brief)
     const result = await this.writer.maybePhrase(this.feed.brief, briefSpans(this.feed.brief, spans), revision, time)
     if (!result) return
-    if (result.revision !== this.evidenceRevision) return
+    if (briefDigest(this.feed.brief) !== requested) return
     this.feed.brief = result.brief
     if (result.failed) {
       this.mergeNotices([
