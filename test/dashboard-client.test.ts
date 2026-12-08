@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { DashboardClient, type MonitorApi } from "../src/dashboard/client.ts"
 import type { FeedAlert, FeedSnapshot } from "../src/rpc.ts"
-import { feed } from "./helpers/events.ts"
+import { brief, briefField, feed } from "./helpers/events.ts"
 
 function fakeApi(overrides: Partial<MonitorApi> & { onState?: () => void } = {}) {
   const listeners: Record<string, (event: any) => void> = {}
@@ -12,7 +12,7 @@ function fakeApi(overrides: Partial<MonitorApi> & { onState?: () => void } = {})
     state: async () => {
       stateCalls += 1
       overrides.onState?.()
-      return feed({ pin: "s1", revision: 1, status: "working", headline: "Building archive" })
+      return feed({ pin: "s1", revision: 1, status: "working" })
     },
     attach: async () => {
       attachCalls += 1
@@ -101,6 +101,38 @@ describe("DashboardClient", () => {
       },
     })
     expect(alerts).toEqual([])
+    client.stop()
+  })
+
+  test("keeps a newer field when a sibling field arrives with older evidence", async () => {
+    const first = feed({
+      pin: "s1",
+      revision: 2,
+      brief: brief({
+        done: briefField({ text: "6 of 12 units complete", evidenceRevision: 5 }),
+        now: briefField({ text: "U2 preview", evidenceRevision: 5 }),
+      }),
+    })
+    const second = feed({
+      pin: "s1",
+      revision: 3,
+      brief: brief({
+        done: briefField({ text: "stale count", evidenceRevision: 4 }),
+        now: briefField({ text: "U8 extraction", evidenceRevision: 6 }),
+      }),
+    })
+    const feeds: FeedSnapshot[] = []
+    const fake = fakeApi({ state: async () => first })
+    const client = new DashboardClient({
+      onFeed: (value) => feeds.push(value),
+      onAlert: () => {},
+      onStatus: () => {},
+      connect: async () => ({ api: fake.api, close: () => {} }),
+    })
+    await client.startOnce()
+    fake.listeners["feed.updated"]?.({ data: { feed: second } })
+    expect(feeds.at(-1)?.brief.done.text).toBe("6 of 12 units complete")
+    expect(feeds.at(-1)?.brief.now.text).toBe("U8 extraction")
     client.stop()
   })
 

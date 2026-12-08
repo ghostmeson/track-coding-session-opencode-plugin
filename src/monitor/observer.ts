@@ -1,12 +1,19 @@
-import type { FeedAlert, FeedSnapshot, FeedStatus, FocusInput } from "../rpc.ts"
+import type { Brief, FeedAlert, FeedNotice, FeedSnapshot, FeedStatus, FocusInput } from "../rpc.ts"
 import type { MonitorConfig } from "../config.ts"
 import { evaluateAttention, FailureTracker, failureSignature, type AttentionResult } from "./attention.ts"
-import { emptyFeed } from "./feed.ts"
-import { HeadlineWriter, type TextGenerator } from "./headline.ts"
+import { BriefWriter } from "./brief.ts"
+import { briefSpans, type BriefSpan } from "./brief-prompt.ts"
+import { ChildRegistry } from "./child-registry.ts"
+import { emptyFeed, readingBrief } from "./feed.ts"
+import { parseBackgroundResult, normalizeHistory } from "./history.ts"
+import type { GitRead, GitReadInput } from "./git-log.ts"
+import type { PlanRead, PlanResolverInput } from "./work-plan.ts"
+import type { Commit, HistoryMessage, HistoryRead } from "./types.ts"
 import { NotificationPolicy } from "./notify-policy.ts"
-import type { HeadlineInput } from "./prompt.ts"
 import { clearPin, loadPin, savePin, type PinRecord, type PinStorage } from "./pin.ts"
 import { StepGrouper } from "./step-grouper.ts"
+import { WorkLedger } from "./work-ledger.ts"
+import type { TextGenerator } from "./brief.ts"
 
 export interface SessionSummary {
   id: string
@@ -39,6 +46,14 @@ export interface SessionReader {
   list?(input?: SessionListInput): Promise<SessionPage>
 }
 
+export interface MonitorEvidence {
+  history?(sessionID: string, revision: number): Promise<HistoryRead>
+  plan?(input: PlanResolverInput, revision: number): Promise<PlanRead>
+  commits?(input: GitReadInput, revision: number): Promise<GitRead>
+  readFile?(path: string): Promise<string>
+  listPlans?(): Promise<import("./work-plan.ts").PlanFileInfo[]>
+}
+
 export interface MonitorEvent {
   type: string
   data: Record<string, unknown>
@@ -53,12 +68,14 @@ export interface MonitorDeps {
   onFeed?: (feed: FeedSnapshot) => void
   onAlert?: (alert: FeedAlert) => void
   generate?: TextGenerator
+  evidence?: MonitorEvidence
 }
 
 interface OpenTool {
   name: string
   input?: unknown
   sessionID: string
+  at: number
 }
 
 interface PendingPermission {
@@ -107,6 +124,36 @@ function errorLine(error: unknown): string {
   return oneLine(text(value.message) || text(value.type) || "unknown error", 100)
 }
 
+function commitHash(value: unknown): string {
+  if (!Array.isArray(value)) return ""
+  for (const entry of value) {
+    const item = record(entry)
+    if (typeof item.text !== "string") continue
+    const match = item.text.match(/\[[^\]]*?\s([0-9a-f]{7,40})\]/)
+    if (match) return match[1]!
+  }
+  return ""
+}
+
+function mergeHistory(history: HistoryRead, live: HistoryMessage[]): HistoryRead {
+  if (live.length === 0) return history
+  const messages = new Map(history.messages.map((message) => [message.id, message]))
+  for (const message of live) messages.set(message.id, message)
+  return {
+    ...history,
+    messages: [...messages.values()].sort((a, b) => a.at - b.at),
+  }
+}
+
+function reviseBrief(brief: Brief, revision: number): Brief {
+  return {
+    now: { ...brief.now, evidenceRevision: revision },
+    done: { ...brief.done, evidenceRevision: revision },
+    risk: { ...brief.risk, evidenceRevision: revision },
+    next: { ...brief.next, evidenceRevision: revision },
+  }
+}
+
 export class Monitor {
   readonly config: MonitorConfig
   private readonly session: SessionReader
@@ -114,10 +161,14 @@ export class Monitor {
   private readonly now: () => number
   private readonly onFeed: (feed: FeedSnapshot) => void
   private readonly onAlert: (alert: FeedAlert) => void
+  private readonly evidence: MonitorEvidence
 
   private pin: PinRecord | null = null
   private feed: FeedSnapshot
   private revision = 0
+  private evidenceRevision = 0
+  private pinGeneration = 0
+  private taskStart = 0
   private presence = new Map<string, PresenceEntry>()
   private activeSessionID: string | null = null
   private sessionFocused = false
@@ -142,8 +193,19 @@ export class Monitor {
   private readonly grouper: StepGrouper
   private readonly failures = new FailureTracker()
   private readonly notifications = new NotificationPolicy()
-  private readonly headlines: HeadlineWriter
+  private readonly ledger = new WorkLedger()
+  private readonly children = new ChildRegistry()
+  private readonly writer: BriefWriter
+  private history: HistoryRead | null = null
+  private plan: PlanRead | null = null
+  private commits: Commit[] = []
+  private gitNotice: string | null = null
+  private evidenceReady = false
+  private readPromise: Promise<void> | null = null
+  private readGeneration = 0
+  private liveMessages: HistoryMessage[] = []
   private lastAttention: AttentionResult | null = null
+  private lastAttentionMilestone = ""
 
   constructor(deps: MonitorDeps) {
     this.session = deps.session
@@ -152,9 +214,10 @@ export class Monitor {
     this.now = deps.now ?? Date.now
     this.onFeed = deps.onFeed ?? (() => {})
     this.onAlert = deps.onAlert ?? (() => {})
+    this.evidence = deps.evidence ?? {}
     this.feed = emptyFeed(this.now())
     this.grouper = new StepGrouper(deps.config.stepGapMs)
-    this.headlines = new HeadlineWriter(deps.config.headlineModel, deps.config.headlineIntervalMs, deps.generate)
+    this.writer = new BriefWriter(deps.config.headlineModel, deps.config.headlineIntervalMs, deps.generate)
   }
 
   async load(): Promise<FeedSnapshot> {
@@ -164,33 +227,42 @@ export class Monitor {
     this.pin = pin
     this.watchedSessions = new Set([pin.sessionID])
     this.adoptKnownChildren()
-    this.headlines.reset()
+    this.ledger.reset()
+    this.writer.reset()
     this.feed = {
       ...emptyFeed(this.now()),
       pin: pin.sessionID,
       location: pin.location,
+      brief: readingBrief(),
     }
 
+    const generation = ++this.pinGeneration
     let loaded = false
     try {
       const info = await this.session.get({ sessionID: pin.sessionID })
       this.rememberSession(info)
+      this.taskStart = info.time?.created ?? pin.pinnedAt
       if (this.isActive(info)) {
         this.busySessions.add(info.id)
         this.lastEventAt = Math.max(this.lastEventAt, info.time?.updated ?? info.time?.busy ?? this.now())
       }
       this.feed.session = { id: info.id, title: info.title ?? info.id }
-      this.feed.headline = this.headlines.fallback(this.headlineInput())
       this.feed.status = "idle"
-      await this.discoverDescendants(pin.sessionID)
+      await this.discoverDirect(pin.sessionID)
       loaded = true
     } catch {
       this.feed.status = "ended"
       this.feed.attention = "Session ended"
+      this.noteAttention("ended", "Session ended")
     }
 
-    if (loaded) this.commitSteps()
-    else this.emitFeed()
+    if (loaded) {
+      this.commitSteps()
+      void this.readEvidence(generation)
+      void this.discoverDescendants(pin.sessionID)
+    } else {
+      this.emitFeed()
+    }
     return this.snapshot()
   }
 
@@ -207,14 +279,20 @@ export class Monitor {
     await savePin(this.storage, this.pin)
     this.watchedSessions = new Set([sessionID])
     this.adoptKnownChildren()
+    this.taskStart = info.time?.created ?? this.pin.pinnedAt
+    const generation = ++this.pinGeneration
 
     if (!sameTarget) {
       this.feed = {
         ...emptyFeed(this.now()),
         pin: sessionID,
         location,
+        brief: readingBrief(),
       }
       this.resetObservation()
+      this.readPromise = null
+    } else if (!this.evidenceReady) {
+      this.feed.brief = readingBrief(this.evidenceRevision)
     }
 
     this.rememberSession(info)
@@ -223,18 +301,21 @@ export class Monitor {
       this.lastEventAt = Math.max(this.lastEventAt, info.time?.updated ?? info.time?.busy ?? this.now())
     }
     this.feed.session = { id: info.id, title: info.title ?? info.id }
-    if (!this.headlines.getLastHeadline()) {
-      this.feed.headline = this.headlines.fallback(this.headlineInput())
-    }
     if (this.feed.status === "ended" || this.feed.status === "disconnected") this.feed.status = "idle"
     this.feed.attention = ""
-    await this.discoverDescendants(sessionID)
+    await this.discoverDirect(sessionID)
     this.commitSteps()
+    void this.readEvidence(generation)
+    void this.discoverDescendants(sessionID)
     return this.snapshot()
   }
 
   async unwatch(): Promise<void> {
     this.pin = null
+    this.pinGeneration += 1
+    this.evidenceRevision += 1
+    this.readPromise = null
+    this.readGeneration = 0
     this.watchedSessions.clear()
     this.resetObservation()
     await clearPin(this.storage)
@@ -251,7 +332,9 @@ export class Monitor {
     this.retryAttempt = 0
     this.turnEnded = false
     this.lastExecution = null
+    for (const child of this.children.active()) this.settleChild(child.id, true)
     this.recompute()
+    if (this.pin) void this.readEvidence(this.pinGeneration)
   }
 
   private resetObservation(): void {
@@ -267,12 +350,24 @@ export class Monitor {
     this.retryAttempt = 0
     this.lastEventAt = 0
     this.delegated.clear()
+    this.parents.clear()
     this.sessionTitles.clear()
+    this.liveMessages = []
+    this.readPromise = null
+    this.readGeneration = 0
     this.grouper.reset()
     this.failures.reset()
     this.notifications.reset()
-    this.headlines.reset()
+    this.ledger.reset()
+    this.children.reset()
+    this.writer.reset()
+    this.history = null
+    this.plan = null
+    this.commits = []
+    this.gitNotice = null
+    this.evidenceReady = false
     this.lastAttention = null
+    this.lastAttentionMilestone = ""
   }
 
   handleEvent(event: MonitorEvent): void {
@@ -280,23 +375,26 @@ export class Monitor {
     const eventAt = number(event.created) ?? this.now()
 
     if (event.type === "session.created" || event.type === "session.forked") {
-      this.trackChild(data)
+      this.trackChild(data, eventAt)
       return
     }
 
     if (event.type === "session.deleted") {
       const sessionID = text(data.sessionID)
+      this.parents.delete(sessionID)
+      this.sessionTitles.delete(sessionID)
       if (!this.watchedSessions.has(sessionID)) return
       this.watchedSessions.delete(sessionID)
-      this.parents.delete(sessionID)
       if (this.pin?.sessionID === sessionID) {
         this.grouper.flush()
         this.feed.steps = this.grouper.getSteps()
         this.feed.status = "ended"
         this.feed.attention = "Session ended"
+        this.noteAttention("ended", "Session ended")
+        this.applyLiveEvidence()
         this.emitFeed()
       } else {
-        this.finishDelegation(sessionID, true, eventAt)
+        this.settleChild(sessionID, true)
         this.clearSessionTools(sessionID)
         this.openModelSteps.delete(sessionID)
         this.busySessions.delete(sessionID)
@@ -313,11 +411,13 @@ export class Monitor {
     switch (event.type) {
       case "session.renamed": {
         const title = text(data.title)
-        if (title) this.sessionTitles.set(sessionID, title)
+        if (title) {
+          this.sessionTitles.set(sessionID, title)
+          this.children.rename(sessionID, title)
+        }
         if (this.pin?.sessionID === sessionID) {
           this.feed.session = { id: sessionID, title: title || this.feed.session?.title || sessionID }
           this.emitFeed()
-          this.refreshHeadline()
         }
         return
       }
@@ -351,7 +451,9 @@ export class Monitor {
           this.retryAttempt = 0
           this.failures.success()
           this.commitSteps(true)
+          void this.readEvidence(this.pinGeneration)
         } else {
+          this.children.resume(sessionID)
           this.commitSteps(true)
           this.noteDelegation(sessionID, eventAt)
           this.commitSteps()
@@ -359,39 +461,45 @@ export class Monitor {
         return
 
       case "session.execution.succeeded":
-        this.busySessions.delete(sessionID)
-        this.finishDelegation(sessionID, true, eventAt)
         this.clearSessionTools(sessionID)
         this.openModelSteps.delete(sessionID)
         if (sessionID === this.pin?.sessionID) {
+          this.busySessions.delete(sessionID)
           this.lastExecution = "succeeded"
           this.turnEnded = true
           this.failures.success()
+        } else if (!this.children.get(sessionID)) {
+          this.busySessions.delete(sessionID)
+          this.finishDelegation(sessionID, true, eventAt)
+        } else {
+          this.busySessions.add(sessionID)
         }
         this.commitSteps(true)
         return
 
       case "session.execution.failed":
         this.busySessions.delete(sessionID)
-        this.finishDelegation(sessionID, false, eventAt)
         this.clearSessionTools(sessionID)
         this.openModelSteps.delete(sessionID)
         if (sessionID === this.pin?.sessionID) {
           this.lastExecution = "failed"
           this.turnEnded = true
           this.lastError = errorLine(data.error)
+        } else {
+          this.settleChild(sessionID, false)
         }
         this.commitSteps(true)
         return
 
       case "session.execution.interrupted":
         this.busySessions.delete(sessionID)
-        this.finishDelegation(sessionID, false, eventAt)
         this.clearSessionTools(sessionID)
         this.openModelSteps.delete(sessionID)
         if (sessionID === this.pin?.sessionID) {
           this.lastExecution = "interrupted"
           this.turnEnded = true
+        } else {
+          this.settleChild(sessionID, false)
         }
         this.commitSteps(true)
         return
@@ -421,7 +529,8 @@ export class Monitor {
         } else {
           this.failures.success()
         }
-        this.grouper.noteOutcome(id, event.type === "session.tool.success", eventAt)
+        const hash = event.type === "session.tool.success" ? commitHash(data.content) : ""
+        this.grouper.noteOutcome(id, event.type === "session.tool.success", eventAt, hash)
         this.openTools.delete(id)
         this.commitSteps()
         return
@@ -449,10 +558,45 @@ export class Monitor {
 
       case "session.text.ended":
         this.busySessions.add(sessionID)
-        this.lastAssistantLine = oneLine(text(data.text))
+        if (sessionID === this.pin?.sessionID) {
+          const line = oneLine(text(data.text))
+          this.lastAssistantLine = line
+          this.appendLiveMessage({
+            id: `live-text-${eventAt}-${this.evidenceRevision}`,
+            at: eventAt,
+            role: "assistant",
+            text: line,
+            files: [],
+          })
+        }
         this.recompute()
-        this.refreshHeadline()
         return
+
+      case "session.synthetic": {
+        const value = text(data.text) || text(data.content)
+        const result = parseBackgroundResult(value)
+        if (result?.kind === "subagent") {
+          const target =
+            (result.sessionID && this.children.get(result.sessionID)?.id) ||
+            this.children.all().find(
+              (child) =>
+                (!result.unit || child.unit === result.unit) &&
+                (!result.title || child.title.includes(result.title)),
+            )?.id
+          if (target) this.settleChild(target, true)
+        }
+        if (this.pin?.sessionID === sessionID && value) {
+          this.appendLiveMessage({
+            id: `live-synthetic-${eventAt}-${this.evidenceRevision}`,
+            at: eventAt,
+            role: "synthetic",
+            text: value,
+            files: [],
+          })
+        }
+        this.recompute()
+        return
+      }
 
       case "session.reasoning.started":
       case "session.reasoning.delta":
@@ -508,6 +652,20 @@ export class Monitor {
     }
   }
 
+  handleIdle(sessionID: string, background: unknown[] = []): void {
+    const child = this.children.get(sessionID)
+    if (!child) return
+    if (background.length === 0) {
+      this.settleChild(sessionID, true)
+      this.busySessions.delete(sessionID)
+    } else {
+      this.busySessions.add(sessionID)
+      this.children.resume(sessionID)
+      this.commitSteps()
+    }
+    this.recompute()
+  }
+
   private trackTool(
     id: string,
     at: number,
@@ -519,6 +677,7 @@ export class Monitor {
       name: patch.name || existing?.name || "tool",
       input: patch.hasInput ? patch.input : existing?.input,
       sessionID,
+      at: existing?.at ?? at,
     }
     this.openTools.set(id, tool)
     this.grouper.noteTool({
@@ -537,12 +696,34 @@ export class Monitor {
     }
   }
 
-  private trackChild(data: Record<string, unknown>): void {
+  private trackChild(data: Record<string, unknown>, at: number): void {
     const parentID = text(data.parentID)
     const sessionID = text(data.sessionID)
     if (!parentID || !sessionID) return
     this.parents.set(sessionID, parentID)
-    if (this.isWatched(sessionID)) this.addWatched(sessionID)
+    if (!this.isWatched(sessionID)) return
+    this.addWatched(sessionID)
+    this.registerChild(sessionID, text(data.title), text(data.agent), parentID, at)
+  }
+
+  private registerChild(id: string, title: string, agent: string, parentID: string, startedAt: number): void {
+    this.children.register({
+      id,
+      title,
+      agent,
+      parentID,
+      parentTask: this.parentTask(),
+      startedAt,
+    })
+  }
+
+  private parentTask(): string {
+    if (!this.history) return ""
+    for (let index = this.history.messages.length - 1; index >= 0; index--) {
+      const message = this.history.messages[index]!
+      if (message.role === "user" && message.text.trim()) return message.text
+    }
+    return ""
   }
 
   private adoptKnownChildren(): void {
@@ -584,6 +765,49 @@ export class Monitor {
     return busy > (info.time?.idle ?? 0)
   }
 
+  private async discoverDirect(root: string): Promise<void> {
+    if (!this.session.list) {
+      this.adoptKnownChildren()
+      return
+    }
+    try {
+      const page = await this.session.list({ parentID: root, limit: 100 })
+      this.adoptChildren(page, root)
+      if (page.cursor?.next) {
+        this.mergeNotices([
+          {
+            id: "degraded-children",
+            kind: "degraded",
+            text: "Only the first 100 direct child sessions were read.",
+          },
+        ])
+      }
+    } catch {
+      return
+    }
+  }
+
+  private adoptChildren(page: SessionPage, parentID: string): void {
+    for (const child of page.data ?? []) this.adoptChild(child, parentID)
+  }
+
+  private adoptChild(child: SessionSummary, parentID: string): void {
+    if (!child?.id || child.parentID !== parentID) return
+    this.rememberSession(child)
+    this.addWatched(child.id)
+    this.registerChild(
+      child.id,
+      child.title ?? "",
+      child.agent ?? "",
+      parentID,
+      child.time?.created ?? this.now(),
+    )
+    if (!this.isActive(child)) return
+    const at = child.time?.updated ?? child.time?.busy ?? this.now()
+    this.lastEventAt = Math.max(this.lastEventAt, at)
+    this.noteDelegation(child.id, at)
+  }
+
   private async discoverDescendants(root: string): Promise<void> {
     if (!this.session.list) {
       this.adoptKnownChildren()
@@ -605,15 +829,9 @@ export class Monitor {
         }
         for (const child of page.data ?? []) {
           if (!child?.id || child.id === root || child.parentID !== parentID) continue
-          this.rememberSession(child)
           if (visited.has(child.id)) continue
           visited.add(child.id)
-          this.addWatched(child.id)
-          if (this.isActive(child)) {
-            const at = child.time?.updated ?? child.time?.busy ?? this.now()
-            this.lastEventAt = Math.max(this.lastEventAt, at)
-            this.noteDelegation(child.id, at)
-          }
+          this.adoptChild(child, parentID)
           queue.push(child.id)
         }
         const next = page.cursor?.next ?? undefined
@@ -628,7 +846,8 @@ export class Monitor {
     if (sessionID === this.pin?.sessionID || this.delegated.has(sessionID)) return
     this.delegated.add(sessionID)
     this.busySessions.add(sessionID)
-    const title = this.sessionTitles.get(sessionID) || sessionID
+    const child = this.children.get(sessionID)
+    const title = child?.title || this.sessionTitles.get(sessionID) || sessionID
     this.grouper.noteTool({
       id: `delegate:${sessionID}`,
       name: "task",
@@ -639,46 +858,32 @@ export class Monitor {
   }
 
   private finishDelegation(sessionID: string, ok: boolean, at: number): void {
-    if (!this.delegated.delete(sessionID)) return
+    const child = this.children.settle(sessionID)
+    if (!this.delegated.delete(sessionID) && !child) return
     this.grouper.noteOutcome(`delegate:${sessionID}`, ok, at)
+  }
+
+  private settleChild(sessionID: string, ok: boolean): void {
+    const child = this.children.get(sessionID)
+    if (!child) return
+    this.busySessions.delete(sessionID)
+    this.finishDelegation(sessionID, ok, this.now())
+    this.applyLiveEvidence()
+    this.emitFeed()
+  }
+
+  private appendLiveMessage(message: HistoryMessage): void {
+    const base = this.history ?? normalizeHistory([], this.evidenceRevision)
+    this.liveMessages = [...this.liveMessages, message].slice(-100)
+    this.history = {
+      ...base,
+      messages: [...base.messages, message],
+      evidenceRevision: this.evidenceRevision,
+    }
   }
 
   private lastStepLabel(): string {
     return this.grouper.getLastStep()?.label ?? "unknown"
-  }
-
-  private headlineInput(steps = this.grouper.getSteps()): HeadlineInput {
-    const files: string[] = []
-    for (let index = steps.length - 1; index >= 0 && files.length < 10; index--) {
-      for (const file of steps[index]!.files) {
-        if (!files.includes(file)) files.push(file)
-        if (files.length >= 10) break
-      }
-    }
-    return {
-      sessionTitle: this.feed.session?.title ?? "",
-      currentStep: this.grouper.getCurrentStep()?.label ?? "",
-      recentSteps: steps.slice(-5).map((step) => step.label),
-      files,
-      lastAssistantLine: this.lastAssistantLine,
-      status: this.feed.status,
-    }
-  }
-
-  private refreshHeadline(steps = this.grouper.getSteps()): void {
-    const input = this.headlineInput(steps)
-    const fallback = this.headlines.fallback(input)
-    if (!this.headlines.getLastHeadline() && this.feed.headline !== fallback) {
-      this.feed.headline = fallback
-      this.emitFeed()
-    }
-    const target = this.pin?.sessionID
-    void this.headlines.maybeGenerate(input, this.now()).then((headline) => {
-      if (!headline || this.pin?.sessionID !== target) return
-      if (this.feed.headline === headline) return
-      this.feed.headline = headline
-      this.emitFeed()
-    })
   }
 
   private summary(status: FeedStatus): string {
@@ -745,9 +950,34 @@ export class Monitor {
         status,
         attention,
       }
+      this.noteAttention(status, attention)
     }
     this.maybeNotify()
     return changed
+  }
+
+  private noteAttention(status: FeedStatus, attention: string): void {
+    if (!["waiting", "stalled", "looping", "ended"].includes(status)) {
+      this.lastAttentionMilestone = ""
+      return
+    }
+    if (status === "waiting" && !attention) return
+    const key = `${status}:${attention}`
+    if (key === this.lastAttentionMilestone) return
+    this.lastAttentionMilestone = key
+    this.feed.milestones = [
+      ...this.feed.milestones,
+      {
+        id: `attention:${key}`,
+        revision: this.evidenceRevision,
+        at: this.now(),
+        kind: "attention",
+        label: attention || status,
+        unit: null,
+        outcome: status,
+        items: [],
+      },
+    ]
   }
 
   private maybeNotify(): void {
@@ -783,10 +1013,168 @@ export class Monitor {
   private commitSteps(flush = false): void {
     if (flush) this.grouper.flush()
     const steps = this.grouper.getSteps()
-    this.feed.steps = steps
+    this.feed.steps = steps.length > 200 ? steps.slice(-200) : steps
     this.applyStatus()
+    this.applyLiveEvidence()
     this.emitFeed()
-    this.refreshHeadline(steps)
+    void this.phraseCurrentBrief()
+  }
+
+  private async readEvidence(generation: number): Promise<void> {
+    const pin = this.pin
+    if (!pin) return
+    if (this.readPromise && this.readGeneration === generation) return this.readPromise
+    const revision = ++this.evidenceRevision
+    this.readGeneration = generation
+    const task = (async () => {
+      const notices: FeedNotice[] = []
+      let history: HistoryRead = normalizeHistory([], revision)
+      let plan: PlanRead = {
+        path: null,
+        units: [],
+        evidenceRevision: revision,
+        notice: null,
+      }
+      let git: GitRead = { commits: [], evidenceRevision: revision, notice: null }
+      const gitPromise = this.evidence.commits
+        ? this.evidence.commits({ location: pin.location, since: this.taskStart }, revision).catch(() => ({
+            commits: [],
+            evidenceRevision: revision,
+            notice: "Commit history unavailable",
+          }))
+        : Promise.resolve(git)
+
+      try {
+        if (this.evidence.history) {
+          history = await this.evidence.history(pin.sessionID, revision)
+        }
+      } catch {
+        notices.push({
+          id: "degraded-history",
+          kind: "degraded",
+          text: "Session context unavailable; showing live milestones only.",
+        })
+      }
+      if (generation !== this.pinGeneration) return
+      this.history = mergeHistory(history, this.liveMessages)
+
+      try {
+        if (this.evidence.plan) {
+          plan = await this.evidence.plan(
+            {
+              messages: this.history.messages,
+              taskStart: this.taskStart,
+              readFile: this.evidence.readFile ?? (async () => ""),
+              listPlans: this.evidence.listPlans ?? (async () => []),
+            },
+            revision,
+          )
+        }
+      } catch {
+        notices.push({ id: "degraded-plan", kind: "degraded", text: "Plan evidence unavailable." })
+      }
+      if (generation !== this.pinGeneration) return
+      this.plan = plan
+
+      git = await gitPromise
+      if (generation !== this.pinGeneration) return
+      this.commits = git.commits
+      this.gitNotice = git.notice
+      this.mergeNotices(notices)
+      this.evidenceReady = true
+      this.applyLiveEvidence({ silent: true })
+      this.emitFeed()
+      void this.phraseCurrentBrief()
+    })()
+    this.readPromise = task
+    try {
+      await task
+    } finally {
+      if (this.readPromise === task) this.readPromise = null
+    }
+  }
+
+  private applyLiveEvidence(options: { silent?: boolean } = {}): void {
+    if (!this.plan && !this.history) return
+    const history = this.history ?? normalizeHistory([], this.evidenceRevision)
+    const plan = this.plan ?? { path: null, units: [], evidenceRevision: this.evidenceRevision, notice: null }
+    const before = JSON.stringify(this.feed.brief)
+    const result = this.ledger.update(
+      {
+        revision: this.evidenceRevision,
+        now: this.now(),
+        messages: history.messages,
+        plan,
+        commits: this.commits,
+        children: this.children.all(),
+        steps: this.grouper.getSteps(),
+        taskStart: this.taskStart,
+        taskEnded: this.feed.status === "ended",
+        compactionBoundaryLabel: history.compactionBoundary ? "since compaction" : undefined,
+        gitNotice: this.gitNotice ?? undefined,
+      },
+      { silent: options.silent },
+    )
+    if (!options.silent && this.evidenceReady && JSON.stringify(result.brief) !== before) {
+      this.evidenceRevision += 1
+      result.brief = reviseBrief(result.brief, this.evidenceRevision)
+      result.milestones = result.milestones.map((milestone) => ({
+        ...milestone,
+        revision: this.evidenceRevision,
+      }))
+    }
+    this.feed.brief = result.brief
+    if (result.milestones.length > 0) {
+      const ids = new Set(this.feed.milestones.map((milestone) => milestone.id))
+      this.feed.milestones = [
+        ...this.feed.milestones,
+        ...result.milestones.filter((milestone) => !ids.has(milestone.id)),
+      ]
+    }
+    this.mergeNotices(result.notices)
+  }
+
+  private mergeNotices(notices: FeedSnapshot["notices"]): void {
+    const ids = new Set(this.feed.notices.map((notice) => notice.id))
+    const merged = [...this.feed.notices]
+    for (const notice of notices) {
+      if (ids.has(notice.id)) continue
+      ids.add(notice.id)
+      merged.push(notice)
+    }
+    this.feed.notices = merged
+  }
+
+  private async phraseCurrentBrief(): Promise<void> {
+    if (!this.evidenceReady) return
+    const revision = this.evidenceRevision
+    const time = this.now()
+    if (!this.writer.canPhrase(this.feed.brief, time)) return
+    const spans: BriefSpan[] = []
+    if (this.history) {
+      for (const message of this.history.messages.slice(-12)) {
+        if (!message.text) continue
+        if (message.role === "tool" || message.role === "shell") continue
+        spans.push({ id: `message:${message.id}`, text: oneLine(message.text, 400) })
+      }
+    }
+    for (const commit of this.commits.slice(-20)) {
+      spans.push({ id: `commit:${commit.hash}`, text: `${commit.subject} ${commit.files.join(" ")}` })
+    }
+    const result = await this.writer.maybePhrase(this.feed.brief, briefSpans(this.feed.brief, spans), revision, time)
+    if (!result) return
+    if (result.revision !== this.evidenceRevision) return
+    this.feed.brief = result.brief
+    if (result.failed) {
+      this.mergeNotices([
+        {
+          id: "model",
+          kind: "model",
+          text: "Brief model unavailable; showing evidence-based fields.",
+        },
+      ])
+    }
+    this.emitFeed()
   }
 
   emitFeed(): void {
@@ -898,5 +1286,4 @@ export class Monitor {
     }
     return oldest?.id ?? null
   }
-
 }

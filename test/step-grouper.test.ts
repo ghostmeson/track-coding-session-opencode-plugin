@@ -86,6 +86,22 @@ describe("StepGrouper", () => {
     expect(grouper.getSteps()).toHaveLength(250)
   })
 
+  test("a search never reports passed, while a test and commit report their real outcome", () => {
+    const grouper = new StepGrouper(90_000)
+    grouper.noteTool({ id: "s1", name: "bash", input: { command: "grep archive tools/test/a.ts" }, at: 0 })
+    grouper.noteOutcome("s1", true, 1_000)
+    expect(grouper.getSteps()[0]?.label).toBe("Searching workspace")
+    expect(grouper.getSteps()[0]?.outcome).not.toBe("passed")
+
+    grouper.noteTool({ id: "t1", name: "bash", input: { command: "bun test" }, at: 2_000 })
+    grouper.noteOutcome("t1", true, 3_000)
+    expect(grouper.getSteps().at(-1)?.outcome).toBe("passed")
+
+    grouper.noteTool({ id: "c1", name: "bash", input: { command: "git commit -m 'feat: x'" }, at: 4_000 })
+    grouper.noteOutcome("c1", true, 5_000, "abc1234")
+    expect(grouper.getSteps().at(-1)?.outcome).toBe("committed abc1234")
+  })
+
   test("an unknown tool falls back to its name", () => {
     const grouper = new StepGrouper(90_000)
     grouper.noteTool({ id: "x1", name: "custom_tool", input: {}, at: 0 })

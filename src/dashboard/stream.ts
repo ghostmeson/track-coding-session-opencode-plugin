@@ -1,14 +1,13 @@
 import { terminalIsFrontmost } from "../focus.ts"
 import { emptyFeed } from "../monitor/feed.ts"
 import type { FeedAlert, FeedSnapshot, FeedStatus } from "../rpc.ts"
-import { DashboardClient, type DashboardConnection } from "./client.ts"
-import { formatElapsed, formatFeed, formatTime, truncate } from "./format.ts"
+import { DashboardClient } from "./client.ts"
+import { BRIEF_LABEL_WIDTH, formatFeed, formatTime, truncate, type Connection } from "./format.ts"
 import {
-  formatLogStep,
+  formatMilestone,
+  formatNotice,
   formatStateNotice,
-  nextLogSteps,
-  pendingSteps,
-  shouldFlushSteps,
+  nextMilestones,
   stateNoticeKey,
 } from "./log.ts"
 import { notifyAlert } from "./notify.ts"
@@ -40,6 +39,13 @@ function bold(value: string): string {
   return useColor ? `\x1b[1m${value}\x1b[0m` : value
 }
 
+function paintBriefLine(line: string, tone: Tone): string {
+  const label = line.slice(0, BRIEF_LABEL_WIDTH)
+  const body = line.slice(BRIEF_LABEL_WIDTH)
+  if (!body) return dim(line)
+  return `${dim(label)}${paint(body, tone)}`
+}
+
 export interface StreamingDashboardOptions {
   location?: string
   clientID?: string
@@ -48,13 +54,14 @@ export interface StreamingDashboardOptions {
 export class StreamingDashboard {
   private readonly client: DashboardClient
   private feed: FeedSnapshot = emptyFeed()
-  private connection: DashboardConnection = "disconnected"
+  private connection: Connection = "disconnected"
   private hasFeed = false
   private started = false
   private readonly startedAt = Date.now()
   private lastPin: string | null = null
   private lastStateKey = ""
-  private readonly printed = new Set<string>()
+  private readonly printedMilestones = new Set<string>()
+  private readonly printedNotices = new Set<string>()
   private liveHeight = 0
   private focusSent = false
   private focusTimer: ReturnType<typeof setTimeout> | null = null
@@ -163,15 +170,16 @@ export class StreamingDashboard {
     if (this.stopped) return
     const now = Date.now()
     const width = Math.max(20, process.stdout.columns ?? 80)
+    const rows = Math.max(12, process.stdout.rows ?? 40)
     const view = formatFeed(this.feed, {
       width,
       now,
       connection: this.connection,
-      visible: 1,
+      rows,
     })
 
     if (!this.hasFeed) {
-      this.renderLive(view, width, now)
+      this.renderLive(view, width, rows)
       return
     }
 
@@ -182,11 +190,13 @@ export class StreamingDashboard {
       this.write(`${this.header()}\n`)
       this.lastPin = this.feed.pin
       this.lastStateKey = stateNoticeKey(this.feed, this.connection)
+      for (const milestone of this.feed.milestones) this.printedMilestones.add(milestone.id)
     }
 
     const lines: string[] = []
     if (!first && this.feed.pin !== this.lastPin) {
-      this.printed.clear()
+      this.printedMilestones.clear()
+      this.printedNotices.clear()
       this.lastStateKey = ""
       this.lastPin = this.feed.pin
       lines.push("")
@@ -205,17 +215,22 @@ export class StreamingDashboard {
     }
     this.lastStateKey = key
 
-    const flush = shouldFlushSteps(this.feed, this.connection)
-    for (const step of nextLogSteps(this.feed, this.printed, flush)) {
-      this.printed.add(step.id)
-      lines.push(formatLogStep(step, { width, now, fallbackOutcome: "done" }))
+    for (const milestone of nextMilestones(this.feed, this.printedMilestones)) {
+      this.printedMilestones.add(milestone.id)
+      lines.push(formatMilestone(milestone, { width }))
+    }
+
+    for (const item of this.feed.notices) {
+      if (this.printedNotices.has(item.id)) continue
+      this.printedNotices.add(item.id)
+      lines.push(dim(formatNotice(item.text, width, now)))
     }
 
     if (lines.length > 0) {
       this.clearLive()
       this.write(`${lines.join("\n")}\n`)
     }
-    this.renderLive(view, width, now)
+    this.renderLive(view, width, rows)
   }
 
   private header(): string {
@@ -236,7 +251,7 @@ export class StreamingDashboard {
     return notice
   }
 
-  private renderLive(view: ReturnType<typeof formatFeed>, width: number, now: number): void {
+  private renderLive(view: ReturnType<typeof formatFeed>, width: number, rows: number): void {
     const lines: string[] = []
 
     if (!this.hasFeed) {
@@ -247,32 +262,12 @@ export class StreamingDashboard {
     }
 
     const tone: Tone = this.connection === "disconnected" ? "disconnected" : this.feed.status
-    lines.push(paint(truncate(`${view.badge} ${view.headline}`, width), tone))
-    if (view.banner) lines.push(paint(truncate(view.banner, width), tone))
-    if (view.attention && view.attention !== view.banner) {
-      lines.push(paint(truncate(view.attention, width), tone))
-    }
+    lines.push(paint(truncate(view.status, width), tone))
+    for (const line of view.brief) lines.push(paintBriefLine(truncate(line, width), tone))
+    lines.push(dim(truncate(view.footer, width)))
 
-    if (this.feed.pin && this.feed.steps.length === 0) {
-      lines.push(dim(truncate("No steps yet. New activity will appear here.", width)))
-    }
-
-    const active = pendingSteps(this.feed, this.printed)
-    for (const step of active.slice(0, 5)) {
-      const line = formatLogStep(step, { width: width - 4, now, active: true })
-      lines.push(dim(truncate(`  > ${line}`, width)))
-    }
-    if (active.length > 5) lines.push(dim(truncate(`  +${active.length - 5} more active`, width)))
-
-    const footer =
-      this.connection === "disconnected"
-        ? "Reconnecting... · q quit · r resync"
-        : this.feed.pin
-          ? `live · updated ${formatElapsed(Math.max(0, now - this.feed.updatedAt))} ago · q quit · r resync`
-          : "Waiting for a pinned session · q quit"
-    lines.push(dim(truncate(footer, width)))
-
-    this.writeLive(lines)
+    const budget = Math.max(4, rows - 1)
+    this.writeLive(lines.slice(0, budget))
   }
 
   private writeLive(lines: string[]): void {

@@ -45,6 +45,32 @@ describe("classifyTool", () => {
     expect(classifyTool("todowrite", {}).label).toBe("Updating the task plan")
   })
 
+  test("classifies by the executable, never by a path that contains test", () => {
+    const grep = classifyTool("bash", { command: "grep -rn archive tools/test/archive.ts" })
+    expect(grep.category).toBe("search")
+    expect(grep.commandKind).toBe("search")
+    expect(grep.label).not.toContain("tests")
+    expect(grep.outcomeMode).toBe("success")
+    expect(grep.paths).toEqual(["tools/test/archive.ts"])
+
+    expect(classifyTool("bash", { command: "sed -n '1,20p' src/archive.ts" }).commandKind).toBe("read")
+    expect(classifyTool("bash", { command: "git commit -m 'feat: archive'" }).commandKind).toBe("commit")
+    expect(classifyTool("bash", { command: "rg archive src" }).commandKind).toBe("search")
+    expect(classifyTool("bash", { command: "bun run demo" }).commandKind).toBe("generic")
+    expect(classifyTool("bash", { command: "mytool --flag" }).label).toBe("Running mytool")
+  })
+
+  test("keeps test path arguments for suite attribution", () => {
+    const result = classifyTool("bash", { command: "bun test test/archive.test.ts" })
+    expect(result.commandKind).toBe("test")
+    expect(result.outcomeMode).toBe("pass-fail")
+    expect(result.paths).toEqual(["test/archive.test.ts"])
+  })
+
+  test("uses the skill id when no name is given", () => {
+    expect(classifyTool("skill", { id: "ce-work" }).label).toBe("Loading ce work")
+  })
+
   test("falls back to the tool name", () => {
     const result = classifyTool("custom_tool", {})
     expect(result.category).toBe("other")

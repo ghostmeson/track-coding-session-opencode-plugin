@@ -17,6 +17,8 @@ export interface ClientIDInput {
   clientID: string
 }
 
+export type OutcomeMode = "none" | "success" | "pass-fail" | "commit"
+
 export interface FeedStep {
   id: string
   at: number
@@ -25,6 +27,8 @@ export interface FeedStep {
   hint: string
   outcome: string
   files: string[]
+  paths: string[]
+  outcomeMode: OutcomeMode
   delegated: boolean
 }
 
@@ -33,12 +37,69 @@ export interface FeedSession {
   title: string
 }
 
+export type BriefMode = "reading" | "deterministic" | "model" | "empty"
+
+export type BriefItemStatus = "pending" | "in-flight" | "reported" | "landed" | "active" | "resolved"
+
+export interface BriefItem {
+  id: string
+  label: string
+  status: BriefItemStatus
+  source: string
+}
+
+export interface BriefField {
+  text: string
+  items: BriefItem[]
+  evidenceRevision: number
+  sources: string[]
+  mode: BriefMode
+}
+
+export interface Brief {
+  now: BriefField
+  done: BriefField
+  risk: BriefField
+  next: BriefField
+}
+
+export type MilestoneKind =
+  | "unit-start"
+  | "unit-done"
+  | "commit"
+  | "suite"
+  | "delegate-start"
+  | "delegate-finish"
+  | "decision"
+  | "risk"
+  | "blocker"
+  | "attention"
+
+export interface FeedMilestone {
+  id: string
+  revision: number
+  at: number
+  kind: MilestoneKind
+  label: string
+  unit: string | null
+  outcome: string
+  items: string[]
+}
+
+export interface FeedNotice {
+  id: string
+  kind: "model" | "truncation" | "degraded"
+  text: string
+}
+
 export interface FeedSnapshot {
   pin: string | null
   location: string | null
   session: FeedSession | null
   status: FeedStatus
-  headline: string
+  brief: Brief
+  milestones: FeedMilestone[]
+  notices: FeedNotice[]
   attention: string
   steps: FeedStep[]
   revision: number
@@ -72,9 +133,89 @@ const stepSchema = {
     hint: { type: "string" },
     outcome: { type: "string" },
     files: { type: "array", items: { type: "string" } },
+    paths: { type: "array", items: { type: "string" } },
+    outcomeMode: { type: "string", enum: ["none", "success", "pass-fail", "commit"] },
     delegated: { type: "boolean" },
   },
-  required: ["id", "at", "category", "label", "hint", "outcome", "files", "delegated"],
+  required: ["id", "at", "category", "label", "hint", "outcome", "files", "paths", "outcomeMode", "delegated"],
+  additionalProperties: false,
+} as const
+
+const briefItemSchema = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    label: { type: "string" },
+    status: { type: "string", enum: ["pending", "in-flight", "reported", "landed", "active", "resolved"] },
+    source: { type: "string" },
+  },
+  required: ["id", "label", "status", "source"],
+  additionalProperties: false,
+} as const
+
+const briefFieldSchema = {
+  type: "object",
+  properties: {
+    text: { type: "string" },
+    items: { type: "array", items: briefItemSchema },
+    evidenceRevision: { type: "number" },
+    sources: { type: "array", items: { type: "string" } },
+    mode: { type: "string", enum: ["reading", "deterministic", "model", "empty"] },
+  },
+  required: ["text", "items", "evidenceRevision", "sources", "mode"],
+  additionalProperties: false,
+} as const
+
+const briefSchema = {
+  type: "object",
+  properties: {
+    now: briefFieldSchema,
+    done: briefFieldSchema,
+    risk: briefFieldSchema,
+    next: briefFieldSchema,
+  },
+  required: ["now", "done", "risk", "next"],
+  additionalProperties: false,
+} as const
+
+const milestoneSchema = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    revision: { type: "number" },
+    at: { type: "number" },
+    kind: {
+      type: "string",
+      enum: [
+        "unit-start",
+        "unit-done",
+        "commit",
+        "suite",
+        "delegate-start",
+        "delegate-finish",
+        "decision",
+        "risk",
+        "blocker",
+        "attention",
+      ],
+    },
+    label: { type: "string" },
+    unit: nullableString,
+    outcome: { type: "string" },
+    items: { type: "array", items: { type: "string" } },
+  },
+  required: ["id", "revision", "at", "kind", "label", "unit", "outcome", "items"],
+  additionalProperties: false,
+} as const
+
+const noticeSchema = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    kind: { type: "string", enum: ["model", "truncation", "degraded"] },
+    text: { type: "string" },
+  },
+  required: ["id", "kind", "text"],
   additionalProperties: false,
 } as const
 
@@ -101,7 +242,9 @@ const feedSchema = {
       type: "string",
       enum: ["idle", "working", "waiting", "stalled", "looping", "ended", "disconnected"],
     },
-    headline: { type: "string" },
+    brief: briefSchema,
+    milestones: { type: "array", items: milestoneSchema },
+    notices: { type: "array", items: noticeSchema },
     attention: { type: "string" },
     steps: { type: "array", items: stepSchema },
     revision: { type: "number" },
@@ -114,7 +257,9 @@ const feedSchema = {
     "location",
     "session",
     "status",
-    "headline",
+    "brief",
+    "milestones",
+    "notices",
     "attention",
     "steps",
     "revision",
