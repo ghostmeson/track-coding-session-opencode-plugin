@@ -105,6 +105,30 @@ function statedNextStep(messages: HistoryMessage[]): string {
   return ""
 }
 
+function evidenceFingerprint(evidence: LedgerEvidence): string {
+  const messages = evidence.messages
+  const recent = messages
+    .slice(-20)
+    .map((message) => `${message.id}:${message.text.length}:${message.role}`)
+    .join("|")
+  const units = evidence.plan.units
+    .map((unit) => `${unit.id}:${unit.title}:${unit.done}:${unit.files.join(",")}`)
+    .join("|")
+  const commits = evidence.commits.map((commit) => commit.hash).join(",")
+  const children = evidence.children
+    .map((child) => `${child.id}:${child.title}:${child.unit}:${child.settled}`)
+    .join("|")
+  return [
+    evidence.plan.path ?? "",
+    units,
+    `${messages.length}:${recent}`,
+    commits,
+    children,
+    evidence.taskStart,
+    evidence.taskEnded ? "ended" : "live",
+  ].join(";")
+}
+
 export class WorkLedger {
   private units = new Map<string, UnitState>()
   private risks: RiskState[] = []
@@ -112,6 +136,8 @@ export class WorkLedger {
   private emitted = new Set<string>()
   private sequence = 0
   private previousChildren = new Map<string, boolean>()
+  private evidenceKey = ""
+  private stepKeys = new Map<string, string>()
 
   reset(): void {
     this.units.clear()
@@ -141,15 +167,19 @@ export class WorkLedger {
     }
     if (taskKey) this.taskKey = taskKey
 
-    this.ensureUnits(plan.units)
-    this.applyMessages(evidence)
-    this.applyCommits(evidence)
+    const key = evidenceFingerprint(evidence)
+    if (key !== this.evidenceKey) {
+      this.evidenceKey = key
+      this.ensureUnits(plan.units)
+      this.applyMessages(evidence)
+      this.applyCommits(evidence)
+      this.applyChildren(evidence)
+      this.applyPlanStatus(plan.units)
+      this.applyRisks(evidence)
+      this.retireRisks(evidence)
+      this.applyDisproved(evidence)
+    }
     this.applySteps(evidence)
-    this.applyChildren(evidence)
-    this.applyPlanStatus(plan.units)
-    this.applyRisks(evidence)
-    this.retireRisks(evidence)
-    this.applyDisproved(evidence)
 
     const milestones = options.silent ? [] : this.buildMilestones(evidence)
     if (options.silent) this.rememberMilestones(evidence)
@@ -249,6 +279,9 @@ export class WorkLedger {
 
   private applySteps(evidence: LedgerEvidence): void {
     for (const step of evidence.steps) {
+      const key = `${step.outcome}:${step.commandKind ?? ""}:${step.files.join(",")}:${step.paths.join(",")}`
+      if (this.stepKeys.get(step.id) === key) continue
+      this.stepKeys.set(step.id, key)
       if (step.delegated) continue
       if (step.files.length > 0) {
         for (const unit of this.units.values()) {
