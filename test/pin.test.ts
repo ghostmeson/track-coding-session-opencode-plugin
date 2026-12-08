@@ -1,38 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { defaultConfig } from "../src/config.ts"
-import { Monitor, SessionNotFoundError, type SessionReader, type SessionSummary } from "../src/monitor/observer.ts"
+import { Monitor, SessionNotFoundError, type SessionSummary } from "../src/monitor/observer.ts"
 import { PIN_KEY } from "../src/monitor/pin.ts"
-import type { PinStorage } from "../src/monitor/pin.ts"
 import { createClock } from "./helpers/clock.ts"
-
-function memoryStorage(): PinStorage & { values: Map<string, unknown> } {
-  const values = new Map<string, unknown>()
-  return {
-    values,
-    get: async (key) => values.get(key),
-    set: async (key, value) => {
-      values.set(key, value)
-    },
-    remove: async (key) => {
-      values.delete(key)
-    },
-  }
-}
-
-function sessionReader(entries: SessionSummary[]): SessionReader {
-  const sessions = new Map(entries.map((entry) => [entry.id, entry]))
-  return {
-    get: async ({ sessionID }) => {
-      const session = sessions.get(sessionID)
-      if (!session) throw new Error("missing")
-      return session
-    },
-    list: async (input) => ({
-      data: entries.filter((entry) => !input?.parentID || entry.parentID === input.parentID),
-      cursor: null,
-    }),
-  }
-}
+import { memoryStorage, sessionReader } from "./helpers/fakes.ts"
 
 function makeMonitor(options: { sessions?: SessionSummary[]; clock?: ReturnType<typeof createClock> } = {}) {
   const clock = options.clock ?? createClock()
@@ -86,7 +57,7 @@ describe("Monitor pin and presence", () => {
     const snapshot = await monitor.watch("s2", "/project")
     expect(snapshot.pin).toBe("s2")
     expect(snapshot.session?.title).toBe("Fix imports")
-    expect(snapshot.headline).toBe("Fix imports")
+    expect(snapshot.brief.now.mode).toBe("reading")
     expect(snapshot.steps).toEqual([])
   })
 

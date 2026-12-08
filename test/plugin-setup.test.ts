@@ -21,6 +21,8 @@ function fakeContext() {
     },
     session: {
       get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, title: "Build archive" }),
+      context: async () => [],
+      hook: async () => ({ dispose: async () => {} }),
     },
     experimental: {
       generate: {

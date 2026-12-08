@@ -1,8 +1,7 @@
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/service"
 import { MonitorRpc, type FeedAlert, type FeedSnapshot, type FocusInput } from "../rpc.ts"
-
-export type DashboardConnection = "live" | "disconnected"
+import type { Connection } from "./format.ts"
 
 interface RequestOptions {
   location?: { directory: string }
@@ -30,12 +29,12 @@ export interface DashboardClientOptions {
   clientID?: string
   onFeed: (feed: FeedSnapshot) => void
   onAlert: (alert: FeedAlert) => void
-  onStatus: (status: DashboardConnection) => void
+  onStatus: (status: Connection) => void
   connect?: (location?: string) => Promise<MonitorConnection>
   requestTimeoutMs?: number
 }
 
-export async function connectMonitor(location?: string): Promise<MonitorConnection> {
+export async function connectMonitor(): Promise<MonitorConnection> {
   const endpoint = await Service.ensure()
   const client = OpenCode.make({
     baseUrl: endpoint.url,
@@ -58,6 +57,7 @@ export class DashboardClient {
   private generation = 0
   private primary = false
   private revision = -1
+  private lastFeed: FeedSnapshot | null = null
   private backoff = 1_000
   private readonly requestTimeoutMs: number
 
@@ -81,7 +81,7 @@ export class DashboardClient {
   resync(): Promise<void> {
     if (!this.api) return Promise.resolve()
     return this.request(() => this.api!.state({}, this.requestOptions()))
-      .then((feed) => this.applyFeed(feed, true))
+      .then((feed) => this.applyFeed(feed))
       .catch(() => this.disconnect())
   }
 
@@ -148,7 +148,7 @@ export class DashboardClient {
       this.cleanup()
       return
     }
-    this.applyFeed(snapshot, true)
+    this.applyFeed(snapshot)
     this.options.onStatus("live")
 
     buffering = false
@@ -164,7 +164,7 @@ export class DashboardClient {
     this.pollTimer = setInterval(() => {
       void this.request(() => api.state({}, this.requestOptions()))
         .then((feed) => {
-          if (feed.revision !== this.revision) this.applyFeed(feed, true)
+          if (feed.revision !== this.revision) this.applyFeed(feed)
         })
         .catch(() => this.disconnect())
     }, 10_000)
@@ -220,18 +220,52 @@ export class DashboardClient {
     this.api = null
     this.primary = false
     this.revision = -1
+    this.lastFeed = null
   }
 
   private requestOptions(): RequestOptions | undefined {
     return this.options.location ? { location: { directory: this.options.location } } : undefined
   }
 
-  private applyFeed(feed: FeedSnapshot, force = false): void {
-    if (!force && feed.revision < this.revision) return
+  private applyFeed(feed: FeedSnapshot): void {
+    if (feed.revision < this.revision) return
+    const merged = mergeFeed(this.lastFeed, feed)
+    this.lastFeed = merged
     this.revision = feed.revision
-    if (feed.dashboardAttached && feed.primaryClientID) {
-      this.primary = feed.primaryClientID === this.clientID
+    if (merged.dashboardAttached && merged.primaryClientID) {
+      this.primary = merged.primaryClientID === this.clientID
     }
-    this.options.onFeed(feed)
+    this.options.onFeed(merged)
   }
+}
+
+export function mergeFeed(previous: FeedSnapshot | null, next: FeedSnapshot): FeedSnapshot {
+  if (!previous || previous.pin !== next.pin || previous.location !== next.location) return next
+  const field = <K extends keyof FeedSnapshot["brief"]>(name: K) =>
+    next.brief[name].evidenceRevision < previous.brief[name].evidenceRevision
+      ? previous.brief[name]
+      : next.brief[name]
+  return {
+    ...next,
+    brief: {
+      now: field("now"),
+      done: field("done"),
+      risk: field("risk"),
+      next: field("next"),
+    },
+    milestones: mergeMilestones(previous.milestones, next.milestones),
+    notices: mergeNotices(previous.notices, next.notices),
+  }
+}
+
+function mergeMilestones(previous: FeedSnapshot["milestones"], next: FeedSnapshot["milestones"]) {
+  const map = new Map(previous.map((milestone) => [milestone.id, milestone]))
+  for (const milestone of next) map.set(milestone.id, milestone)
+  return [...map.values()].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))
+}
+
+function mergeNotices(previous: FeedSnapshot["notices"], next: FeedSnapshot["notices"]) {
+  const map = new Map(previous.map((notice) => [notice.id, notice]))
+  for (const notice of next) map.set(notice.id, notice)
+  return [...map.values()]
 }

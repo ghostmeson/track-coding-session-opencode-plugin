@@ -75,8 +75,11 @@ export class StepGrouper {
       category: classification.category,
       label: classification.label,
       hint: classification.hint,
-      outcome: "",
+      outcome: classification.category === "delegate" ? "running" : "",
       files: [...classification.files],
+      paths: [...classification.paths],
+      outcomeMode: classification.outcomeMode,
+      commandKind: classification.commandKind,
       delegated: note.delegated === true,
     }
     this.current = {
@@ -89,12 +92,12 @@ export class StepGrouper {
     return true
   }
 
-  noteOutcome(id: string, ok: boolean, at: number): boolean {
+  noteOutcome(id: string, ok: boolean, at: number, detail = ""): boolean {
     const stepID = this.toolStep.get(id)
     if (!stepID) return false
     const step = this.byID.get(stepID)
     if (!step) return false
-    step.outcome = ok ? this.successOutcome(step) : "failed"
+    step.outcome = ok ? this.successOutcome(step, detail) : "failed"
     if (this.current?.step.id === step.id) this.current.lastAt = at
     this.toolStep.delete(id)
     this.releaseStep(step.id)
@@ -135,10 +138,14 @@ export class StepGrouper {
     step.label = classification.label
     step.hint = classification.hint
     step.files = [...new Set([...step.files, ...classification.files])]
+    step.paths = [...new Set([...step.paths, ...classification.paths])]
+    step.outcomeMode = classification.outcomeMode
+    step.commandKind = classification.commandKind
   }
 
-  private successOutcome(step: FeedStep): string {
-    if (step.category === "command") return "passed"
+  private successOutcome(step: FeedStep, detail = ""): string {
+    if (step.outcomeMode === "pass-fail") return "passed"
+    if (step.outcomeMode === "commit") return detail ? `committed ${detail}` : "committed"
     if (step.category === "delegate") return "finished"
     if (step.category === "skill") return "loaded"
     if (step.category === "plan") return "updated"

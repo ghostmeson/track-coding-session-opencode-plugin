@@ -1,4 +1,5 @@
-import type { FeedSnapshot, FeedStep } from "../../src/rpc.ts"
+import type { Brief, BriefField, BriefItem, FeedMilestone, FeedSnapshot, FeedStep } from "../../src/rpc.ts"
+import { emptyFeed, field } from "../../src/monitor/feed.ts"
 
 export interface TestEvent {
   type: string
@@ -19,24 +20,56 @@ export function step(overrides: Partial<FeedStep> = {}): FeedStep {
     hint: "src/archive",
     outcome: "2 files",
     files: ["src/archive/a.ts", "src/archive/b.ts"],
+    paths: [],
+    outcomeMode: "success",
+    commandKind: null,
     delegated: false,
+    ...overrides,
+  }
+}
+
+export function briefField(overrides: Partial<BriefField> = {}): BriefField {
+  return { ...field(""), ...overrides }
+}
+
+export function brief(overrides: Partial<Brief> = {}): Brief {
+  return {
+    now: briefField(),
+    done: briefField(),
+    risk: briefField(),
+    next: briefField(),
+    ...overrides,
+  }
+}
+
+export function item(overrides: Partial<BriefItem> = {}): BriefItem {
+  return {
+    id: "U1",
+    label: "U1 Archive export",
+    status: "in-flight",
+    source: "plan",
+    ...overrides,
+  }
+}
+
+export function milestone(overrides: Partial<FeedMilestone> = {}): FeedMilestone {
+  return {
+    id: "m1",
+    revision: 1,
+    at: 1_000_000,
+    kind: "unit-start",
+    label: "U1 Archive export",
+    unit: "U1",
+    outcome: "started",
+    items: [],
     ...overrides,
   }
 }
 
 export function feed(overrides: Partial<FeedSnapshot> = {}): FeedSnapshot {
   return {
-    pin: null,
-    location: null,
-    session: null,
-    status: "idle",
-    headline: "",
-    attention: "",
-    steps: [],
-    revision: 0,
-    dashboardAttached: false,
-    primaryClientID: null,
-    updatedAt: 1_000_000,
+    ...emptyFeed(1_000_000),
+    brief: brief(),
     ...overrides,
   }
 }

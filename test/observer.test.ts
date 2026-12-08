@@ -1,34 +1,39 @@
 import { describe, expect, test } from "bun:test"
 import { defaultConfig, type MonitorConfig } from "../src/config.ts"
-import { Monitor, type SessionReader, type SessionSummary } from "../src/monitor/observer.ts"
-import type { PinStorage } from "../src/monitor/pin.ts"
+import { Monitor, type SessionSummary } from "../src/monitor/observer.ts"
 import { createClock } from "./helpers/clock.ts"
 import { event } from "./helpers/events.ts"
+import { memoryStorage, sessionReader } from "./helpers/fakes.ts"
 
-function memoryStorage(): PinStorage {
-  const values = new Map<string, unknown>()
+function fakeEvidence(): import("../src/monitor/observer.ts").MonitorEvidence {
   return {
-    get: async (key) => values.get(key),
-    set: async (key, value) => {
-      values.set(key, value)
-    },
-    remove: async (key) => {
-      values.delete(key)
-    },
-  }
-}
-
-function sessionReader(entries: SessionSummary[]): SessionReader {
-  const sessions = new Map(entries.map((entry) => [entry.id, entry]))
-  return {
-    get: async ({ sessionID }) => {
-      const session = sessions.get(sessionID)
-      if (!session) throw new Error("missing")
-      return session
-    },
-    list: async (input) => ({
-      data: entries.filter((entry) => !input?.parentID || entry.parentID === input.parentID),
-      cursor: null,
+    history: async (_sessionID, revision) => ({
+      messages: [
+        { id: "u1", at: 1, role: "user", text: "Implement docs/plans/vita.md", files: [] },
+        {
+          id: "a1",
+          at: 2,
+          role: "assistant",
+          text: "U1 Archive core is committed (abc1234). U2 ZIP writer is in flight.",
+          files: [],
+        },
+      ],
+      compactionBoundary: null,
+      evidenceRevision: revision,
+    }),
+    plan: async (_input, revision) => ({
+      path: "docs/plans/vita.md",
+      units: [
+        { id: "U1", title: "Archive core", files: ["src/archive.ts"], done: false },
+        { id: "U2", title: "ZIP writer", files: ["src/zip.ts"], done: false },
+      ],
+      evidenceRevision: revision,
+      notice: null,
+    }),
+    commits: async (_input, revision) => ({
+      commits: [{ hash: "abc1234", subject: "U1 Archive core", at: 2, files: ["src/archive.ts"] }],
+      evidenceRevision: revision,
+      notice: null,
     }),
   }
 }
@@ -36,9 +41,11 @@ function sessionReader(entries: SessionSummary[]): SessionReader {
 async function setup(
   options: {
     sessions?: SessionSummary[]
-    onFeed?: () => void
+    onFeed?: (feed: import("../src/rpc.ts").FeedSnapshot) => void
     onAlert?: (alert: import("../src/rpc.ts").FeedAlert) => void
-    generate?: import("../src/monitor/headline.ts").TextGenerator
+    generate?: import("../src/monitor/brief.ts").TextGenerator
+    evidence?: import("../src/monitor/observer.ts").MonitorEvidence
+    readTimeoutMs?: number
     config?: Partial<MonitorConfig>
   } = {},
 ) {
@@ -51,6 +58,8 @@ async function setup(
     onFeed: options.onFeed,
     onAlert: options.onAlert,
     generate: options.generate,
+    evidence: options.evidence,
+    readTimeoutMs: options.readTimeoutMs,
   })
   await monitor.watch("s1", "/project")
   clock.advance(1)
@@ -170,11 +179,10 @@ describe("Monitor event ingestion", () => {
     expect(monitor.snapshot().attention).toBe("Retrying (attempt 2)")
   })
 
-  test("renaming the watched session updates the label and headline", async () => {
+  test("renaming the watched session updates the label", async () => {
     const { monitor } = await setup()
     monitor.handleEvent(event("session.renamed", { sessionID: "s1", title: "Archive export" }))
     expect(monitor.snapshot().session?.title).toBe("Archive export")
-    expect(monitor.snapshot().headline).toBe("Archive export")
   })
 
   test("child sessions are watched once their parent is pinned", async () => {
@@ -215,6 +223,8 @@ describe("Monitor event ingestion", () => {
       delegated: true,
     })
     monitor.handleEvent(event("session.execution.succeeded", { sessionID: "c1" }))
+    expect(monitor.snapshot().steps[0]?.outcome).not.toBe("finished")
+    monitor.handleIdle("c1", [])
     expect(monitor.snapshot().steps[0]?.outcome).toBe("finished")
   })
 
@@ -240,6 +250,265 @@ describe("Monitor event ingestion", () => {
     monitor.handleEvent(event("session.deleted", { sessionID: "s1" }))
     expect(monitor.snapshot().status).toBe("ended")
     expect(monitor.snapshot().pin).toBe("s1")
+    expect(
+      monitor.snapshot().milestones.some(
+        (milestone) => milestone.kind === "attention" && milestone.label === "Session ended",
+      ),
+    ).toBe(true)
+  })
+
+  test("re-watching the same session while a read is in flight starts a fresh read", async () => {
+    let release: (value: import("../src/monitor/types.ts").HistoryRead) => void = () => {}
+    const gate = new Promise<import("../src/monitor/types.ts").HistoryRead>((resolve) => {
+      release = resolve
+    })
+    let calls = 0
+    let ready: () => void = () => {}
+    const settled = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    const { monitor } = await setup({
+      evidence: {
+        history: (_sessionID, revision) => {
+          calls += 1
+          if (calls === 1) return gate
+          return Promise.resolve({
+            messages: [
+              { id: "u2", at: 2, role: "user", text: "Second read task", files: [] },
+            ],
+            compactionBoundary: null,
+            evidenceRevision: revision,
+          })
+        },
+        plan: async (_input, revision) => ({
+          path: null,
+          units: [],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+        commits: async (_input, revision) => ({
+          commits: [],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+      },
+      onFeed: (feed) => {
+        if (feed.brief.now.text === "Second read task") ready()
+      },
+    })
+    await monitor.watch("s1", "/project")
+    await Promise.race([
+      settled,
+      new Promise<void>((_, reject) => setTimeout(() => reject(new Error("fresh read did not arrive")), 500)),
+    ])
+    release({
+      messages: [{ id: "u1", at: 1, role: "user", text: "First read task", files: [] }],
+      compactionBoundary: null,
+      evidenceRevision: 1,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(monitor.snapshot().brief.now.text).toBe("Second read task")
+  })
+
+  test("live updates keep the evidence revision captured at read time", async () => {
+    let ready: () => void = () => {}
+    const settled = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    const { monitor } = await setup({
+      evidence: fakeEvidence(),
+      onFeed: (feed) => {
+        if (feed.brief.now.mode !== "reading") ready()
+      },
+    })
+    await settled
+    const revision = monitor.snapshot().brief.now.evidenceRevision
+    monitor.handleEvent(event("session.tool.input.started", { sessionID: "s1", id: "e1", name: "edit" }))
+    monitor.handleEvent(
+      event("session.tool.called", { sessionID: "s1", id: "e1", input: { filePath: "src/zip.ts" } }),
+    )
+    expect(monitor.snapshot().brief.now.evidenceRevision).toBe(revision)
+  })
+
+  test("a commit discovered after the pin appears as a live milestone", async () => {
+    const commits: import("../src/monitor/types.ts").Commit[] = []
+    let ready: () => void = () => {}
+    const milestone = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    const { monitor } = await setup({
+      evidence: {
+        history: async (_sessionID, revision) => ({
+          messages: [],
+          compactionBoundary: null,
+          evidenceRevision: revision,
+        }),
+        plan: async (_input, revision) => ({
+          path: "docs/plans/archive.md",
+          units: [{ id: "U1", title: "Archive core", files: ["src/archive.ts"], done: false }],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+        commits: async (_input, revision) => ({
+          commits,
+          evidenceRevision: revision,
+          notice: null,
+        }),
+      },
+      onFeed: (feed) => {
+        if (feed.milestones.some((item) => item.kind === "commit")) ready()
+      },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    commits.push({ hash: "abc9999", subject: "U1 Archive core", at: 3, files: ["src/archive.ts"] })
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    await Promise.race([
+      milestone,
+      new Promise<void>((_, reject) => setTimeout(() => reject(new Error("commit milestone missing")), 500)),
+    ])
+    expect(
+      monitor.snapshot().milestones.some(
+        (item) => item.kind === "commit" && item.label.includes("Archive core"),
+      ),
+    ).toBe(true)
+  })
+
+  test("a hung evidence read times out, keeps the previous brief, and reports degradation", async () => {
+    let historyCalls = 0
+    let noticed: () => void = () => {}
+    const degraded = new Promise<void>((resolve) => {
+      noticed = resolve
+    })
+    let briefReady: () => void = () => {}
+    const firstBrief = new Promise<void>((resolve) => {
+      briefReady = resolve
+    })
+    const { monitor } = await setup({
+      readTimeoutMs: 10,
+      evidence: {
+        history: () => {
+          historyCalls += 1
+          if (historyCalls === 1) {
+            return Promise.resolve({
+              messages: [],
+              compactionBoundary: null,
+              evidenceRevision: 1,
+            })
+          }
+          return new Promise(() => {})
+        },
+        plan: async (_input, revision) => ({
+          path: "docs/plans/archive.md",
+          units: [{ id: "U1", title: "Archive core", files: ["src/archive.ts"], done: false }],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+        commits: async (_input, revision) => ({
+          commits: [],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+      },
+      onFeed: (feed) => {
+        if (feed.brief.next.text.includes("U1")) briefReady()
+        if (feed.notices.some((notice) => notice.id === "degraded-history")) noticed()
+      },
+    })
+    await firstBrief
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    await Promise.race([
+      degraded,
+      new Promise<void>((_, reject) => setTimeout(() => reject(new Error("timeout notice missing")), 500)),
+    ])
+    expect(monitor.snapshot().brief.next.text).toContain("U1")
+    monitor.stop()
+  })
+
+  test("a failed history read degrades instead of hanging on the reading placeholder", async () => {
+    let ready: () => void = () => {}
+    const settled = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    const { monitor } = await setup({
+      evidence: {
+        history: async () => {
+          throw new Error("context unavailable")
+        },
+        plan: async (_input, revision) => ({
+          path: null,
+          units: [],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+        commits: async (_input, revision) => ({
+          commits: [],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+      },
+      onFeed: (feed) => {
+        if (feed.notices.some((notice) => notice.id === "degraded-history")) ready()
+      },
+    })
+    await settled
+    expect(monitor.snapshot().brief.now.text).toBe("No active unit")
+    expect(monitor.snapshot().notices.some((notice) => notice.id === "degraded-history")).toBe(true)
+  })
+
+  test("unwatch invalidates an in-flight evidence read", async () => {
+    let release: (value: import("../src/monitor/types.ts").HistoryRead) => void = () => {}
+    const gate = new Promise<import("../src/monitor/types.ts").HistoryRead>((resolve) => {
+      release = resolve
+    })
+    const { monitor } = await setup({
+      evidence: {
+        history: () => gate,
+        plan: async (_input, revision) => ({
+          path: null,
+          units: [],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+        commits: async (_input, revision) => ({
+          commits: [],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+      },
+    })
+    await monitor.unwatch()
+    release({
+      messages: [{ id: "stale", at: 1, role: "user", text: "Stale task", files: [] }],
+      compactionBoundary: null,
+      evidenceRevision: 1,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(monitor.snapshot().pin).toBeNull()
+    expect(monitor.snapshot().brief.now.text).not.toContain("Stale")
+  })
+
+  test("pinning lists the root child page once", async () => {
+    const calls: Array<{ parentID?: string | null }> = []
+    const base = sessionReader([
+      { id: "s1", title: "Build archive" },
+      { id: "c1", parentID: "s1", title: "Implement U2" },
+    ])
+    const monitor = new Monitor({
+      session: {
+        get: base.get,
+        list: async (input) => {
+          calls.push(input ?? {})
+          return base.list!(input)
+        },
+      },
+      storage: memoryStorage(),
+      config: defaultConfig,
+      now: () => 1_000_000,
+    })
+    await monitor.watch("s1", "/project")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(calls.filter((input) => input.parentID === "s1")).toHaveLength(1)
   })
 
   test("a busy session with no open work stalls after the threshold", async () => {
@@ -333,21 +602,109 @@ describe("Monitor event ingestion", () => {
     expect(alerts).toEqual([])
   })
 
-  test("uses the configured model for the headline", async () => {
+  test("uses the configured model for a valid brief field", async () => {
     let calls = 0
     let seenModel = ""
+    let prompt = ""
     const generate = {
-      generate: async (input: { model: { providerID: string; id: string } }) => {
+      generate: async (input: { model: { providerID: string; id: string }; prompt: string }) => {
         calls += 1
         seenModel = `${input.model.providerID}/${input.model.id}`
-        return { text: "Building archive export" }
+        prompt = input.prompt
+        return {
+          text: JSON.stringify({
+            now: { text: "Building archive export", citations: ["field:now"] },
+            done: { text: "U1 Archive core landed", citations: ["field:done"] },
+            risk: { text: "No active risks", citations: ["field:risk"] },
+            next: { text: "U2 ZIP writer", citations: ["field:next"] },
+          }),
+        }
       },
     }
-    const { monitor } = await setup({ generate })
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(monitor.snapshot().headline).toBe("Building archive export")
-    expect(calls).toBe(1)
+    let ready: () => void = () => {}
+    const phrased = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    const { monitor } = await setup({
+      generate,
+      evidence: fakeEvidence(),
+      onFeed: (feed) => {
+        if (feed.brief.now.mode === "model") ready()
+      },
+    })
+    await phrased
+    expect(monitor.snapshot().brief.now.text).toBe("Building archive export")
+    expect(monitor.snapshot().brief.now.mode).toBe("model")
+    expect(calls).toBeGreaterThanOrEqual(1)
     expect(seenModel).toBe("opencode/deepseek-v4.1-flash-free")
+    expect(prompt).toContain("Evidence spans:")
+
+    monitor.handleEvent(event("session.tool.input.started", { sessionID: "s1", id: "t1", name: "read" }))
+    monitor.handleEvent(
+      event("session.tool.called", { sessionID: "s1", id: "t1", input: { filePath: "README.md" } }),
+    )
+    expect(monitor.snapshot().brief.now.text).toBe("Building archive export")
+    expect(monitor.snapshot().brief.now.mode).toBe("model")
+  })
+
+  test("repeated identical waiting states print distinct attention milestones", async () => {
+    const { monitor } = await setup()
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    monitor.handleEvent(
+      event("permission.asked", { sessionID: "s1", id: "p1", action: "delete", resources: ["src/archive"] }),
+    )
+    monitor.handleEvent(event("permission.replied", { sessionID: "s1", requestID: "p1" }))
+    monitor.handleEvent(
+      event("permission.asked", { sessionID: "s1", id: "p2", action: "delete", resources: ["src/archive"] }),
+    )
+    const attention = monitor.snapshot().milestones.filter((milestone) => milestone.kind === "attention")
+    expect(attention).toHaveLength(2)
+    expect(new Set(attention.map((milestone) => milestone.id)).size).toBe(2)
+  })
+
+  test("an already-idle child discovered at pin reports its unit instead of keeping it in Now", async () => {
+    let ready: () => void = () => {}
+    const settled = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    const { monitor } = await setup({
+      sessions: [
+        { id: "s1", title: "Build archive" },
+        {
+          id: "c1",
+          parentID: "s1",
+          title: "Implement U2 ZIP writer",
+          time: { created: 1, busy: 1, idle: 2 },
+        },
+      ],
+      evidence: {
+        history: async (_sessionID, revision) => ({
+          messages: [],
+          compactionBoundary: null,
+          evidenceRevision: revision,
+        }),
+        plan: async (_input, revision) => ({
+          path: "docs/plans/archive.md",
+          units: [{ id: "U2", title: "ZIP writer", files: ["src/zip.ts"], done: false }],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+        commits: async (_input, revision) => ({
+          commits: [],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+      },
+      onFeed: (feed) => {
+        if (feed.brief.done.items.some((item) => item.id === "U2" && item.status === "reported")) ready()
+      },
+    })
+    await Promise.race([
+      settled,
+      new Promise<void>((_, reject) => setTimeout(() => reject(new Error("idle child did not report")), 500)),
+    ])
+    expect(monitor.snapshot().brief.now.items.map((item) => item.id)).not.toContain("U2")
+    expect(monitor.snapshot().brief.done.items.find((item) => item.id === "U2")?.status).toBe("reported")
   })
 
   test("a successful tool clears the failure streak before later failures", async () => {
@@ -414,29 +771,39 @@ describe("Monitor event ingestion", () => {
     expect(monitor.snapshot().status).toBe("working")
   })
 
-  test("a late headline result cannot overwrite a retargeted session", async () => {
-    let release: (value: { text: string }) => void = () => {}
-    const gate = new Promise<{ text: string }>((resolve) => {
+  test("a late evidence read cannot overwrite a retargeted session", async () => {
+    let release: (value: import("../src/monitor/types.ts").HistoryRead) => void = () => {}
+    const gate = new Promise<import("../src/monitor/types.ts").HistoryRead>((resolve) => {
       release = resolve
     })
-    let calls = 0
     const { monitor } = await setup({
       sessions: [
         { id: "s1", title: "Build archive" },
         { id: "s2", title: "Fix imports" },
       ],
-      generate: {
-        generate: () => {
-          calls += 1
-          return calls === 1 ? gate : new Promise(() => {})
-        },
+      evidence: {
+        history: (sessionID) =>
+          sessionID === "s1"
+            ? gate
+            : Promise.resolve({
+                messages: [],
+                compactionBoundary: null,
+                evidenceRevision: 1,
+              }),
       },
     })
     await monitor.watch("s2", "/project")
-    release({ text: "Stale headline" })
+    release({
+      messages: [
+        { id: "m1", at: 1, role: "user", text: "U1 Archive core is in flight.", files: [] },
+      ],
+      compactionBoundary: null,
+      evidenceRevision: 1,
+    })
     await Promise.resolve()
     await Promise.resolve()
-    expect(monitor.snapshot().headline).toBe("Fix imports")
+    expect(monitor.snapshot().pin).toBe("s2")
+    expect(monitor.snapshot().brief.now.text).not.toContain("U1")
   })
 
   test("a child session finishing does not end the pinned turn", async () => {
