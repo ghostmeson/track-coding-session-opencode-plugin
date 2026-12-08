@@ -45,6 +45,7 @@ async function setup(
     onAlert?: (alert: import("../src/rpc.ts").FeedAlert) => void
     generate?: import("../src/monitor/brief.ts").TextGenerator
     evidence?: import("../src/monitor/observer.ts").MonitorEvidence
+    readTimeoutMs?: number
     config?: Partial<MonitorConfig>
   } = {},
 ) {
