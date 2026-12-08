@@ -17,6 +17,7 @@ describe("dashboard log", () => {
       { width: 80 },
     )
     expect(line).toContain("U2 Vita preview card")
+    expect(line).not.toContain("U2 U2")
     expect(line).toContain("landed")
     expect(line).not.toContain("src/")
   })
@@ -30,16 +31,9 @@ describe("dashboard log", () => {
   })
 
   test("formats the disconnected notice and a stable state key", () => {
-    const waiting = feed({ pin: "s1", status: "waiting", attention: "Permission: delete src/archive" })
-    expect(stateNoticeKey(waiting, "live")).toBe("live:waiting:Permission: delete src/archive")
-    expect(formatStateNotice(waiting, "live", now)).toBeNull()
-    expect(formatStateNotice(feed({ pin: "s1", status: "working" }), "live", now)).toBeNull()
-    expect(formatStateNotice(feed({ pin: "s1", status: "stalled" }), "live", now)).toBeNull()
-    expect(formatStateNotice(feed({ pin: "s1", status: "looping" }), "live", now)).toBeNull()
-    expect(formatStateNotice(feed({ pin: "s1", status: "ended" }), "live", now)).toBeNull()
-    expect(formatStateNotice(feed({ pin: "s1", status: "working" }), "disconnected", now)).toContain(
-      "DISCONNECTED",
-    )
+    expect(stateNoticeKey("live")).toBe("live")
+    expect(formatStateNotice("live", now)).toBeNull()
+    expect(formatStateNotice("disconnected", now)).toContain("DISCONNECTED")
     expect(formatNotice("Brief model unavailable", 80, now)).toContain("NOTICE")
   })
 })

@@ -79,6 +79,7 @@ export class StepGrouper {
       files: [...classification.files],
       paths: [...classification.paths],
       outcomeMode: classification.outcomeMode,
+      commandKind: classification.commandKind,
       delegated: note.delegated === true,
     }
     this.current = {
@@ -139,6 +140,7 @@ export class StepGrouper {
     step.files = [...new Set([...step.files, ...classification.files])]
     step.paths = [...new Set([...step.paths, ...classification.paths])]
     step.outcomeMode = classification.outcomeMode
+    step.commandKind = classification.commandKind
   }
 
   private successOutcome(step: FeedStep, detail = ""): string {

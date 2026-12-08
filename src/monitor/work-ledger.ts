@@ -32,6 +32,7 @@ export interface UnitState {
   label: string
   status: UnitStatus
   startedAt: number
+  lastActivityAt: number
   source: string
   commit: string | null
   note: string
@@ -46,6 +47,8 @@ export interface RiskState {
   owners: string[]
   active: boolean
   announced: boolean
+  kind: "risk" | "decision" | "blocker"
+  firstAt: number
 }
 
 export interface LedgerResult {
@@ -107,6 +110,7 @@ export class WorkLedger {
   private risks: RiskState[] = []
   private taskKey = ""
   private emitted = new Set<string>()
+  private sequence = 0
   private previousChildren = new Map<string, boolean>()
 
   reset(): void {
@@ -114,13 +118,20 @@ export class WorkLedger {
     this.risks = []
     this.taskKey = ""
     this.emitted.clear()
+    this.sequence = 0
     this.previousChildren.clear()
   }
 
   update(evidence: LedgerEvidence, options: { silent?: boolean } = {}): LedgerResult {
     const plan = evidence.plan
-    const taskKey = plan.path ?? latestUserTask(evidence.messages)
-    const planChanged = this.taskKey !== "" && taskKey !== "" && taskKey !== this.taskKey
+    const latest = latestUserTask(evidence.messages)
+    const taskKey = plan.path ?? (this.taskKey || latest)
+    const explicitReset =
+      Boolean(this.taskKey && latest && latest !== this.taskKey) &&
+      /\b(new task|unrelated|start over|switch to|instead)\b/i.test(latest)
+    const planChanged =
+      this.taskKey !== "" &&
+      ((Boolean(plan.path) && plan.path !== this.taskKey) || explicitReset)
     if (planChanged) {
       this.units.clear()
       this.risks = []
@@ -168,6 +179,7 @@ export class WorkLedger {
         label: unitLabel(unit),
         status: "pending",
         startedAt: 0,
+        lastActivityAt: 0,
         source: "plan",
         commit: null,
         note: "",
@@ -187,6 +199,7 @@ export class WorkLedger {
     if (unit.status === "pending" || unit.status === "reported") {
       unit.status = "in-flight"
       unit.startedAt = unit.startedAt || at
+      unit.lastActivityAt = Math.max(unit.lastActivityAt, at)
       unit.source = source
     }
   }
@@ -196,6 +209,7 @@ export class WorkLedger {
     if (!unit || unit.status === "landed") return
     unit.status = "reported"
     unit.startedAt = unit.startedAt || at
+    unit.lastActivityAt = Math.max(unit.lastActivityAt, at)
     unit.source = source
     if (note) unit.note = note
   }
@@ -205,6 +219,7 @@ export class WorkLedger {
     if (!unit) return
     unit.status = "landed"
     unit.startedAt = unit.startedAt || at
+    unit.lastActivityAt = Math.max(unit.lastActivityAt, at)
     unit.commit = commit
     unit.note = ""
     unit.source = source
@@ -215,9 +230,15 @@ export class WorkLedger {
       if (!child.unit) continue
       if (child.settled) {
         const unit = this.units.get(child.unit)
-        if (unit && unit.status !== "landed" && unit.status !== "reported") {
+        if (
+          unit &&
+          unit.status !== "landed" &&
+          unit.status !== "reported" &&
+          unit.lastActivityAt <= child.startedAt
+        ) {
           unit.status = "reported"
           unit.startedAt = unit.startedAt || child.startedAt
+          unit.lastActivityAt = Math.max(unit.lastActivityAt, child.startedAt)
           unit.source = "child"
         }
       } else {
@@ -236,7 +257,7 @@ export class WorkLedger {
           }
         }
       }
-      if (step.outcome === "passed" && step.paths.length > 0) {
+      if (step.commandKind === "test" && step.outcome === "passed" && step.paths.length > 0) {
         const planUnits = evidence.plan.units
         for (const id of unitsForSuite(step.paths, planUnits)) {
           this.land(id, step.at, null, "suite")
@@ -255,13 +276,16 @@ export class WorkLedger {
         if (ids.length === 0) continue
         const lower = sentence.toLowerCase()
         const committed = /\bcommitted\b|\blanded\b|\bmerged\b/.test(lower)
+        const negated = /\b(not|never|isn't|aren't|wasn't|weren't|won't|will not|yet to be|to be)\b[^.?!]{0,24}\b(committed|landed|merged)\b/.test(lower)
         const hash = sentence.match(/\b([0-9a-f]{7,40})\b/i)?.[1] ?? null
         const reported = /\b(done|complete|completed|finished|ready)\b/.test(lower)
         const working = /\b(working on|in flight|starting|resuming|implementing|now building)\b/.test(lower)
         for (const id of ids) {
-          if (committed) this.land(id, message.at, hash, "context")
-          else if (working) this.start(id, message.at, "context")
-          else if (reported) this.report(id, message.at, "context")
+          if (committed && !negated) {
+            if (hash) this.land(id, message.at, hash, "context")
+            else this.report(id, message.at, "context")
+          } else if (working) this.start(id, message.at, "context")
+          else if (reported && !negated) this.report(id, message.at, "context")
         }
       }
     }
@@ -293,17 +317,18 @@ export class WorkLedger {
   }
 
   private applyRisks(evidence: LedgerEvidence): void {
-    const found = new Map<string, string>()
+    const found = new Map<string, { text: string; at: number }>()
     for (const message of evidence.messages) {
       if (message.role === "tool" || message.role === "idle" || message.role === "shell") continue
       for (const sentence of sentences(message.text)) {
         if (!RISK_WORDS.test(sentence)) continue
         if (/\b(no active risks|no risks)\b/i.test(sentence)) continue
         const key = sentence.toLowerCase()
-        if (!found.has(key)) found.set(key, sentence)
+        if (!found.has(key)) found.set(key, { text: sentence, at: message.at })
       }
     }
-    for (const [key, sentence] of found) {
+    for (const [key, entry] of found) {
+      const sentence = entry.text
       const existing = this.risks.find((risk) => risk.id === `risk-${key}`)
       if (existing) {
         existing.text = sentence
@@ -319,6 +344,12 @@ export class WorkLedger {
         owners: riskOwners(sentence, evidence.plan.units),
         active: true,
         announced: false,
+        kind: /\bblocker\b/i.test(sentence)
+          ? "blocker"
+          : /\b(decision|decided|trade-?off)\b/i.test(sentence)
+            ? "decision"
+            : "risk",
+        firstAt: entry.at,
       })
     }
   }
@@ -336,12 +367,14 @@ export class WorkLedger {
         continue
       }
       for (const message of evidence.messages) {
+        if (message.at <= risk.firstAt) continue
         if (message.role === "tool" || message.role === "idle" || message.role === "shell") continue
         for (const sentence of sentences(message.text)) {
           const lower = sentence.toLowerCase()
           const shares = risk.terms.some((term) => lower.includes(term))
           if (!shares) continue
-          if (WORKING_PATH.test(sentence) || RESOLUTION.test(sentence)) {
+          const negated = /\b(no|without|not|never)\s+(a\s+)?(working path|workaround|fallback)\b/i.test(sentence)
+          if (!negated && (WORKING_PATH.test(sentence) || RESOLUTION.test(sentence))) {
             risk.active = false
             break
           }
@@ -433,15 +466,30 @@ export class WorkLedger {
       }))
       doneItems.push(...commitItems)
     } else {
-      const settled = evidence.children.filter((child) => child.settled)
-      doneText = settled.length > 0 ? `${settled.length} completed delegation${settled.length === 1 ? "" : "s"}` : ""
-      for (const child of settled) {
-        doneItems.push({
-          id: child.id,
-          label: child.title,
-          status: "landed",
-          source: "child",
-        })
+      const suites = evidence.steps.filter(
+        (step) => step.outcomeMode === "pass-fail" && step.outcome === "passed",
+      )
+      if (suites.length > 0) {
+        doneText = `${suites.length} passing suite${suites.length === 1 ? "" : "s"}`
+        for (const suite of suites.slice(-10)) {
+          doneItems.push({
+            id: `suite:${suite.id}`,
+            label: suite.label,
+            status: "landed",
+            source: "suite",
+          })
+        }
+      } else {
+        const settled = evidence.children.filter((child) => child.settled)
+        doneText = settled.length > 0 ? `${settled.length} completed delegation${settled.length === 1 ? "" : "s"}` : ""
+        for (const child of settled) {
+          doneItems.push({
+            id: child.id,
+            label: child.title,
+            status: "landed",
+            source: "child",
+          })
+        }
       }
     }
     if (doneItems.length === 0 && evidence.plan.units.length === 0) {
@@ -541,8 +589,25 @@ export class WorkLedger {
     return notices
   }
 
-  private milestone(id: string, evidence: LedgerEvidence, kind: FeedMilestone["kind"], label: string, unit: string | null, outcome: string): FeedMilestone {
-    return { id, revision: evidence.revision, at: evidence.now, kind, label, unit, outcome, items: [] }
+  private milestone(
+    key: string,
+    evidence: LedgerEvidence,
+    kind: FeedMilestone["kind"],
+    label: string,
+    unit: string | null,
+    outcome: string,
+    at = evidence.now,
+  ): FeedMilestone {
+    return {
+      id: `${key}:${++this.sequence}`,
+      revision: evidence.revision,
+      at,
+      kind,
+      label,
+      unit,
+      outcome,
+      items: [],
+    }
   }
 
   private rememberMilestones(evidence: LedgerEvidence): void {
@@ -554,6 +619,11 @@ export class WorkLedger {
       if (risk.active) risk.announced = true
     }
     for (const commit of evidence.commits) this.emitted.add(`commit:${commit.hash}`)
+    for (const step of evidence.steps) {
+      if (step.outcomeMode === "pass-fail" && (step.outcome === "passed" || step.outcome === "failed")) {
+        this.emitted.add(`suite:${step.id}`)
+      }
+    }
     for (const child of evidence.children) this.previousChildren.set(child.id, child.settled)
   }
 
@@ -564,27 +634,61 @@ export class WorkLedger {
         const key = `unit-start:${unit.id}`
         if (!this.emitted.has(key)) {
           this.emitted.add(key)
-          milestones.push(this.milestone(key, evidence, "unit-start", unit.label, unit.id, "started"))
+          milestones.push(
+            this.milestone(key, evidence, "unit-start", unit.label, unit.id, "started", unit.startedAt),
+          )
         }
       }
       if (unit.status === "landed") {
         const key = `unit-done:${unit.id}`
         if (!this.emitted.has(key)) {
           this.emitted.add(key)
-          milestones.push(this.milestone(key, evidence, "unit-done", unit.label, unit.id, "landed"))
+          milestones.push(
+            this.milestone(key, evidence, "unit-done", unit.label, unit.id, "landed", unit.lastActivityAt),
+          )
         }
       }
     }
     for (const risk of this.risks) {
       if (!risk.active || risk.announced) continue
       risk.announced = true
-      milestones.push(this.milestone(`risk:${risk.id}`, evidence, "risk", risk.text, risk.owners[0] ?? null, "stated"))
+      milestones.push(
+        this.milestone(
+          `risk:${risk.id}`,
+          evidence,
+          risk.kind,
+          risk.text,
+          risk.owners[0] ?? null,
+          "stated",
+          risk.firstAt,
+        ),
+      )
     }
     for (const commit of evidence.commits) {
       const key = `commit:${commit.hash}`
       if (this.emitted.has(key)) continue
       this.emitted.add(key)
-      milestones.push(this.milestone(key, evidence, "commit", commit.subject || commit.hash.slice(0, 7), null, "committed"))
+      milestones.push(
+        this.milestone(
+          key,
+          evidence,
+          "commit",
+          commit.subject || commit.hash.slice(0, 7),
+          null,
+          "committed",
+          commit.at,
+        ),
+      )
+    }
+    for (const step of evidence.steps) {
+      if (step.outcomeMode !== "pass-fail") continue
+      if (step.outcome !== "passed" && step.outcome !== "failed") continue
+      const key = `suite:${step.id}`
+      if (this.emitted.has(key)) continue
+      this.emitted.add(key)
+      milestones.push(
+        this.milestone(key, evidence, "suite", step.label, null, step.outcome, step.at),
+      )
     }
     for (const child of evidence.children) {
       const previous = this.previousChildren.get(child.id)
@@ -592,12 +696,28 @@ export class WorkLedger {
       if (previous === undefined && !child.settled) {
         this.previousChildren.set(child.id, false)
         milestones.push(
-          this.milestone(key, evidence, "delegate-start", child.title, child.unit, "started"),
+          this.milestone(
+            key,
+            evidence,
+            "delegate-start",
+            child.title,
+            child.unit,
+            "started",
+            child.startedAt,
+          ),
         )
       } else if (previous === false && child.settled) {
         this.previousChildren.set(child.id, true)
         milestones.push(
-          this.milestone(key, evidence, "delegate-finish", child.title, child.unit, "finished"),
+          this.milestone(
+            key,
+            evidence,
+            "delegate-finish",
+            child.title,
+            child.unit,
+            "finished",
+            child.startedAt,
+          ),
         )
       } else {
         this.previousChildren.set(child.id, child.settled)

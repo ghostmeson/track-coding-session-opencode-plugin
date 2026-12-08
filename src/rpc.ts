@@ -29,6 +29,7 @@ export interface FeedStep {
   files: string[]
   paths: string[]
   outcomeMode: OutcomeMode
+  commandKind: string | null
   delegated: boolean
 }
 
@@ -135,9 +136,15 @@ const stepSchema = {
     files: { type: "array", items: { type: "string" } },
     paths: { type: "array", items: { type: "string" } },
     outcomeMode: { type: "string", enum: ["none", "success", "pass-fail", "commit"] },
+    commandKind: {
+      anyOf: [
+        { type: "string", enum: ["test", "build", "lint", "install", "commit", "search", "read", "generic"] },
+        { type: "null" },
+      ],
+    },
     delegated: { type: "boolean" },
   },
-  required: ["id", "at", "category", "label", "hint", "outcome", "files", "paths", "outcomeMode", "delegated"],
+  required: ["id", "at", "category", "label", "hint", "outcome", "files", "paths", "outcomeMode", "commandKind", "delegated"],
   additionalProperties: false,
 } as const
 

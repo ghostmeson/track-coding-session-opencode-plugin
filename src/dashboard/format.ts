@@ -15,7 +15,6 @@ export interface DashboardView {
   header: string
   badge: string
   status: string
-  attention: string
   brief: string[]
   footer: string
   empty: boolean
@@ -97,6 +96,7 @@ export function briefText(name: keyof Brief, field: BriefField, compact = false)
     return `${field.text}: ${labels.join("; ")}`
   }
   const labels = itemLabels(field, compact, 3, name === "now")
+  if (name === "now" && compact) return `${field.items.length} in flight: ${labels.join("; ")}`
   return labels.join("; ")
 }
 
@@ -139,10 +139,14 @@ export function formatBrief(brief: Brief, width: number, rows = 40): string[] {
   ]
   if (tight.length <= available) return tight
 
-  const risk = sectionFor("risk", "Risk", brief.risk, width)
-  const next = sectionFor("next", "Next", brief.next, width)
-  const keep = Math.max(1, Math.floor((available - 2) / 2))
-  return [...risk.slice(0, keep), ...next.slice(0, keep)]
+  const nowLine = sectionFor("now", "Now", brief.now, width, true).slice(0, 1)
+  const doneLine = sectionFor("done", "Done", brief.done, width, true).slice(0, 1)
+  const risk = sectionFor("risk", "Risk", brief.risk, width).map((line) => truncate(line, width))
+  const next = sectionFor("next", "Next", brief.next, width).map((line) => truncate(line, width))
+  const remaining = Math.max(2, available - nowLine.length - doneLine.length)
+  const riskKeep = Math.max(1, Math.ceil(remaining / 2))
+  const nextKeep = Math.max(1, remaining - riskKeep)
+  return [...nowLine, ...doneLine, ...risk.slice(0, riskKeep), ...next.slice(0, nextKeep)]
 }
 
 export function formatFeed(feed: FeedSnapshot, options: DashboardOptions): DashboardView {
@@ -177,7 +181,6 @@ export function formatFeed(feed: FeedSnapshot, options: DashboardOptions): Dashb
     header: truncate(header, width),
     badge,
     status,
-    attention: truncate(attention, width),
     brief,
     footer: truncate(footer, width),
     empty,

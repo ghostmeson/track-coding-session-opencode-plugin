@@ -60,6 +60,14 @@ describe("classifyTool", () => {
     expect(classifyTool("bash", { command: "mytool --flag" }).label).toBe("Running mytool")
   })
 
+  test("classifies the remaining command families", () => {
+    expect(classifyTool("bash", { command: "git grep archive" }).commandKind).toBe("search")
+    expect(classifyTool("bash", { command: "cat package.json" }).commandKind).toBe("read")
+    expect(classifyTool("bash", { command: "bun lint" }).commandKind).toBe("lint")
+    expect(classifyTool("bash", { command: "vitest run" }).commandKind).toBe("test")
+    expect(classifyTool("bash", { command: "tsc --noEmit" }).commandKind).toBe("build")
+  })
+
   test("keeps test path arguments for suite attribution", () => {
     const result = classifyTool("bash", { command: "bun test test/archive.test.ts" })
     expect(result.commandKind).toBe("test")

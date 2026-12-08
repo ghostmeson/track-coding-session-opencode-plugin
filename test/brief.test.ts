@@ -122,6 +122,35 @@ describe("brief phrasing", () => {
     expect(uncited.brief.now.mode).toBe("deterministic")
   })
 
+  test("substituting a cause when the evidence has a different one falls back", () => {
+    const source = brief({
+      risk: briefField({
+        text: "AES-256 creation is impossible because the SDK's AES path is stubbed.",
+        items: [
+          item({
+            id: "risk-aes",
+            label: "AES-256 creation is impossible because the SDK's AES path is stubbed.",
+            status: "active",
+          }),
+        ],
+      }),
+    })
+    const result = applyPhrase(
+      source,
+      parsePhraseResponse(
+        JSON.stringify({
+          risk: {
+            text: "AES-256 creation is impossible because the SDK caps the path.",
+            citations: ["field:risk"],
+          },
+        }),
+      )!,
+      briefSpans(source),
+    )
+    expect(result.brief.risk.mode).toBe("deterministic")
+    expect(result.reasons).toContain("risk: unsupported cause")
+  })
+
   test("dropping a named affected case falls back", () => {
     const source = brief({
       risk: briefField({
@@ -143,6 +172,27 @@ describe("brief phrasing", () => {
     )
     expect(result.brief.risk.mode).toBe("deterministic")
     expect(result.reasons).toContain("risk: dropped affected case")
+  })
+
+  test("an unparsable response and a dropped landed unit fail closed", async () => {
+    const invalid = new BriefWriter(model, 60_000, {
+      generate: async () => ({ text: "not json" }),
+    })
+    const source = vitaBrief()
+    const result = await invalid.maybePhrase(source, briefSpans(source), 1, now)
+    expect(result?.failed).toBe(true)
+    expect(result?.reasons).toContain("unparsable response")
+
+    const dropped = applyPhrase(
+      source,
+      parsePhraseResponse(
+        JSON.stringify({ done: { text: "One unit landed", citations: ["field:done"] } }),
+      )!,
+      briefSpans(source),
+    )
+    expect(dropped.brief.done.mode).toBe("deterministic")
+    expect(dropped.reasons).toContain("done: dropped unit")
+    expect(parsePhraseResponse("not json")).toBeNull()
   })
 
   test("a null model makes no call and shows no failure", async () => {

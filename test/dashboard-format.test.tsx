@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { badgeFor, formatBrief, formatElapsed, formatFeed } from "../src/dashboard/format.ts"
+import { badgeFor, briefText, formatBrief, formatElapsed, formatFeed } from "../src/dashboard/format.ts"
 import { brief, briefField, feed, item } from "./helpers/events.ts"
 
 const now = 1_200_000
@@ -139,6 +139,36 @@ describe("dashboard formatting", () => {
     expect(text).toContain("U1 Archive core")
     expect(text).toContain("U12")
     expect(text).toContain("Cleanup pass")
+  })
+
+  test("keeps all four fields in the tight row-budget fallback", () => {
+    const longRisk = "AES-256 creation is impossible because the SDK path is stubbed. ".repeat(8)
+    const lines = formatBrief(
+      brief({
+        risk: briefField({ text: longRisk, items: [item({ id: "risk", label: longRisk, status: "active" })] }),
+      }),
+      40,
+      12,
+    )
+    const text = lines.join("\n")
+    expect(text).toContain("Now")
+    expect(text).toContain("Done")
+    expect(text).toContain("Risk")
+    expect(text).toContain("Next")
+    expect(lines.length).toBeLessThanOrEqual(9)
+  })
+
+  test("compact Now keeps the in-flight count", () => {
+    const items = [
+      item({ id: "U1", label: "U1 One" }),
+      item({ id: "U2", label: "U2 Two" }),
+      item({ id: "U3", label: "U3 Three" }),
+      item({ id: "U4", label: "U4 Four" }),
+    ]
+    const text = briefText("now", briefField({ text: "ignored", items }), true)
+    expect(text).toContain("4 in flight")
+    expect(text).toContain("U1 One")
+    expect(text).not.toContain("U4 Four")
   })
 
   test("renders the status badge once with attention and the disconnected state", () => {

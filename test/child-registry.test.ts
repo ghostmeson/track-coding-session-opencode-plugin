@@ -21,6 +21,14 @@ describe("child registry", () => {
     })
   })
 
+  test("derives a unit when a previously untitled child is renamed", () => {
+    const registry = new ChildRegistry()
+    registry.register({ id: "c1", parentID: "s1", startedAt: 1 })
+    expect(registry.get("c1")?.unit).toBeNull()
+    registry.rename("c1", "Implement U3 ZIP reader")
+    expect(registry.get("c1")?.unit).toBe("U3")
+  })
+
   test("uses the parent task input when the child title is generic", () => {
     const registry = new ChildRegistry()
     const child = registry.register({

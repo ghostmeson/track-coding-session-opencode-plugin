@@ -22,6 +22,7 @@ export function step(overrides: Partial<FeedStep> = {}): FeedStep {
     files: ["src/archive/a.ts", "src/archive/b.ts"],
     paths: [],
     outcomeMode: "success",
+    commandKind: null,
     delegated: false,
     ...overrides,
   }

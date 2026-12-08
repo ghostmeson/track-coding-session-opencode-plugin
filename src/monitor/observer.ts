@@ -1,4 +1,4 @@
-import type { Brief, FeedAlert, FeedNotice, FeedSnapshot, FeedStatus, FocusInput } from "../rpc.ts"
+import type { Brief, FeedAlert, FeedMilestone, FeedNotice, FeedSnapshot, FeedStatus, FocusInput } from "../rpc.ts"
 import type { MonitorConfig } from "../config.ts"
 import { evaluateAttention, FailureTracker, failureSignature, type AttentionResult } from "./attention.ts"
 import { BriefWriter } from "./brief.ts"
@@ -145,6 +145,36 @@ function mergeHistory(history: HistoryRead, live: HistoryMessage[]): HistoryRead
   }
 }
 
+function fieldShape(field: Brief["now"]): string {
+  return JSON.stringify({ text: field.text, items: field.items, mode: field.mode })
+}
+
+function briefShape(brief: Brief): string {
+  return JSON.stringify([brief.now, brief.done, brief.risk, brief.next].map(fieldShape))
+}
+
+function evidenceKey(
+  history: HistoryRead,
+  plan: PlanRead,
+  commits: Commit[],
+  children: { id: string; unit: string | null; settled: boolean; title: string }[],
+  steps: { id: string; outcome: string; files: string[]; paths: string[]; outcomeMode: string }[],
+  status: FeedStatus,
+): string {
+  const unitKey = plan.units.map((unit) => `${unit.id}:${unit.title}:${unit.done}:${unit.files.join(",")}`)
+  const messageKey = `${history.messages.length}:${history.messages.at(-1)?.id ?? ""}`
+  const commitKey = commits.map((commit) => commit.hash).join(",")
+  const childKey = children.map((child) => `${child.id}:${child.unit}:${child.settled}:${child.title}`)
+  const stepKey = steps
+    .filter(
+      (step) =>
+        step.files.length > 0 ||
+        (step.outcomeMode === "pass-fail" && (step.outcome === "passed" || step.outcome === "failed")),
+    )
+    .map((step) => `${step.id}:${step.outcome}:${step.files.join(",")}:${step.paths.join(",")}`)
+  return [plan.path ?? "", unitKey.join("|"), messageKey, commitKey, childKey.join("|"), stepKey.join("|"), status].join(";")
+}
+
 function reviseBrief(brief: Brief, revision: number): Brief {
   return {
     now: { ...brief.now, evidenceRevision: revision },
@@ -204,6 +234,10 @@ export class Monitor {
   private readPromise: Promise<void> | null = null
   private readGeneration = 0
   private liveMessages: HistoryMessage[] = []
+  private executionEnded = new Set<string>()
+  private milestoneSequence = 0
+  private ledgerKey = ""
+  private lastDeterministic: Brief | null = null
   private lastAttention: AttentionResult | null = null
   private lastAttentionMilestone = ""
 
@@ -353,6 +387,10 @@ export class Monitor {
     this.parents.clear()
     this.sessionTitles.clear()
     this.liveMessages = []
+    this.executionEnded.clear()
+    this.milestoneSequence = 0
+    this.ledgerKey = ""
+    this.lastDeterministic = null
     this.readPromise = null
     this.readGeneration = 0
     this.grouper.reset()
@@ -446,6 +484,7 @@ export class Monitor {
         this.openModelSteps.delete(sessionID)
         if (sessionID === this.pin?.sessionID) {
           this.lastExecution = "started"
+          this.executionEnded.delete(sessionID)
           this.turnEnded = false
           this.lastError = ""
           this.retryAttempt = 0
@@ -453,6 +492,7 @@ export class Monitor {
           this.commitSteps(true)
           void this.readEvidence(this.pinGeneration)
         } else {
+          this.executionEnded.delete(sessionID)
           this.children.resume(sessionID)
           this.commitSteps(true)
           this.noteDelegation(sessionID, eventAt)
@@ -472,6 +512,7 @@ export class Monitor {
           this.busySessions.delete(sessionID)
           this.finishDelegation(sessionID, true, eventAt)
         } else {
+          this.executionEnded.add(sessionID)
           this.busySessions.add(sessionID)
         }
         this.commitSteps(true)
@@ -575,7 +616,7 @@ export class Monitor {
       case "session.synthetic": {
         const value = text(data.text) || text(data.content)
         const result = parseBackgroundResult(value)
-        if (result?.kind === "subagent") {
+        if (result?.kind === "subagent" && (result.sessionID || result.unit || result.title)) {
           const target =
             (result.sessionID && this.children.get(result.sessionID)?.id) ||
             this.children.all().find(
@@ -656,6 +697,7 @@ export class Monitor {
     const child = this.children.get(sessionID)
     if (!child) return
     if (background.length === 0) {
+      if (!this.executionEnded.has(sessionID)) return
       this.settleChild(sessionID, true)
       this.busySessions.delete(sessionID)
     } else {
@@ -802,7 +844,10 @@ export class Monitor {
       parentID,
       child.time?.created ?? this.now(),
     )
-    if (!this.isActive(child)) return
+    if (!this.isActive(child)) {
+      this.children.settle(child.id)
+      return
+    }
     const at = child.time?.updated ?? child.time?.busy ?? this.now()
     this.lastEventAt = Math.max(this.lastEventAt, at)
     this.noteDelegation(child.id, at)
@@ -866,6 +911,7 @@ export class Monitor {
   private settleChild(sessionID: string, ok: boolean): void {
     const child = this.children.get(sessionID)
     if (!child) return
+    this.executionEnded.delete(sessionID)
     this.busySessions.delete(sessionID)
     this.finishDelegation(sessionID, ok, this.now())
     this.applyLiveEvidence()
@@ -956,6 +1002,18 @@ export class Monitor {
     return changed
   }
 
+  private addMilestones(milestones: FeedMilestone[]): void {
+    if (milestones.length === 0) return
+    const ids = new Set(this.feed.milestones.map((milestone) => milestone.id))
+    const merged = [...this.feed.milestones]
+    for (const milestone of milestones) {
+      if (ids.has(milestone.id)) continue
+      ids.add(milestone.id)
+      merged.push(milestone)
+    }
+    this.feed.milestones = merged.length > 200 ? merged.slice(-200) : merged
+  }
+
   private noteAttention(status: FeedStatus, attention: string): void {
     if (!["waiting", "stalled", "looping", "ended"].includes(status)) {
       this.lastAttentionMilestone = ""
@@ -965,10 +1023,9 @@ export class Monitor {
     const key = `${status}:${attention}`
     if (key === this.lastAttentionMilestone) return
     this.lastAttentionMilestone = key
-    this.feed.milestones = [
-      ...this.feed.milestones,
+    this.addMilestones([
       {
-        id: `attention:${key}`,
+        id: `attention:${key}:${++this.milestoneSequence}`,
         revision: this.evidenceRevision,
         at: this.now(),
         kind: "attention",
@@ -977,7 +1034,7 @@ export class Monitor {
         outcome: status,
         items: [],
       },
-    ]
+    ])
   }
 
   private maybeNotify(): void {
@@ -1057,6 +1114,7 @@ export class Monitor {
       }
       if (generation !== this.pinGeneration) return
       this.history = mergeHistory(history, this.liveMessages)
+      this.applyParentTask()
 
       try {
         if (this.evidence.plan) {
@@ -1080,9 +1138,13 @@ export class Monitor {
       if (generation !== this.pinGeneration) return
       this.commits = git.commits
       this.gitNotice = git.notice
+      this.feed.notices = this.feed.notices.filter(
+        (notice) => !["degraded-history", "degraded-plan", "degraded-git"].includes(notice.id),
+      )
       this.mergeNotices(notices)
+      const backfill = !this.evidenceReady
       this.evidenceReady = true
-      this.applyLiveEvidence({ silent: true })
+      this.applyLiveEvidence({ silent: backfill })
       this.emitFeed()
       void this.phraseCurrentBrief()
     })()
@@ -1094,11 +1156,15 @@ export class Monitor {
     }
   }
 
-  private applyLiveEvidence(options: { silent?: boolean } = {}): void {
-    if (!this.plan && !this.history) return
+  private applyLiveEvidence(options: { silent?: boolean } = {}): boolean {
+    if (!this.evidenceReady && !options.silent) return false
+    if (!this.plan && !this.history) return false
     const history = this.history ?? normalizeHistory([], this.evidenceRevision)
     const plan = this.plan ?? { path: null, units: [], evidenceRevision: this.evidenceRevision, notice: null }
-    const before = JSON.stringify(this.feed.brief)
+    const steps = this.grouper.getSteps()
+    const key = evidenceKey(history, plan, this.commits, this.children.all(), steps, this.feed.status)
+    if (!options.silent && key === this.ledgerKey) return false
+    this.ledgerKey = key
     const result = this.ledger.update(
       {
         revision: this.evidenceRevision,
@@ -1107,7 +1173,7 @@ export class Monitor {
         plan,
         commits: this.commits,
         children: this.children.all(),
-        steps: this.grouper.getSteps(),
+        steps,
         taskStart: this.taskStart,
         taskEnded: this.feed.status === "ended",
         compactionBoundaryLabel: history.compactionBoundary ? "since compaction" : undefined,
@@ -1115,7 +1181,10 @@ export class Monitor {
       },
       { silent: options.silent },
     )
-    if (!options.silent && this.evidenceReady && JSON.stringify(result.brief) !== before) {
+    const deterministic = result.brief
+    const previous = this.lastDeterministic
+    const changed = !previous || briefShape(previous) !== briefShape(deterministic)
+    if (changed && !options.silent) {
       this.evidenceRevision += 1
       result.brief = reviseBrief(result.brief, this.evidenceRevision)
       result.milestones = result.milestones.map((milestone) => ({
@@ -1123,15 +1192,21 @@ export class Monitor {
         revision: this.evidenceRevision,
       }))
     }
-    this.feed.brief = result.brief
-    if (result.milestones.length > 0) {
-      const ids = new Set(this.feed.milestones.map((milestone) => milestone.id))
-      this.feed.milestones = [
-        ...this.feed.milestones,
-        ...result.milestones.filter((milestone) => !ids.has(milestone.id)),
-      ]
+    if (!options.silent && previous) {
+      const fields = ["now", "done", "risk", "next"] as const
+      const next: Brief = { ...result.brief }
+      for (const name of fields) {
+        if (this.feed.brief[name].mode === "model" && fieldShape(previous[name]) === fieldShape(deterministic[name])) {
+          next[name] = this.feed.brief[name]
+        }
+      }
+      result.brief = next
     }
+    this.lastDeterministic = deterministic
+    this.feed.brief = result.brief
+    this.addMilestones(result.milestones)
     this.mergeNotices(result.notices)
+    return changed
   }
 
   private mergeNotices(notices: FeedSnapshot["notices"]): void {
@@ -1143,6 +1218,15 @@ export class Monitor {
       merged.push(notice)
     }
     this.feed.notices = merged
+  }
+
+  private applyParentTask(): void {
+    const parentTask = this.parentTask()
+    if (!parentTask) return
+    for (const child of this.children.all()) {
+      if (child.unit) continue
+      this.registerChild(child.id, child.title, child.agent, child.parentID, child.startedAt)
+    }
   }
 
   private async phraseCurrentBrief(): Promise<void> {

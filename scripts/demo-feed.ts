@@ -1,4 +1,5 @@
 import { emptyFeed, field } from "../src/monitor/feed.ts"
+import { formatMilestone } from "../src/dashboard/log.ts"
 import { formatFeed, type Connection } from "../src/dashboard/format.ts"
 import type { Brief, FeedSnapshot, FeedStatus } from "../src/rpc.ts"
 
@@ -87,6 +88,9 @@ function print(label: string, snapshot: FeedSnapshot, connection: Connection = "
   console.log(`\n=== ${label} (${rows} rows) ===`)
   console.log(view.header)
   console.log(view.status)
+  for (const item of snapshot.milestones) {
+    console.log(formatMilestone(item, { width: 76 }))
+  }
   for (const line of view.brief) console.log(line)
   console.log(view.footer)
 }

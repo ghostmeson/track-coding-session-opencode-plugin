@@ -68,6 +68,7 @@ describe("work ledger", () => {
             files: ["src/ui/preview.c"],
             paths: [],
             outcomeMode: "success",
+            commandKind: null,
             delegated: false,
           },
         ],
@@ -109,6 +110,7 @@ describe("work ledger", () => {
             files: ["src/ui/preview.c"],
             paths: [],
             outcomeMode: "success",
+            commandKind: null,
             delegated: false,
           },
         ],
@@ -132,6 +134,7 @@ describe("work ledger", () => {
       files: [],
       paths,
       outcomeMode: "pass-fail" as const,
+      commandKind: "test" as const,
       delegated: false,
     })
     const scoped = ledger.update(evidence({ children: [], commits: [], steps: [step(["test/aes.test.ts"])] }), {
@@ -257,6 +260,145 @@ describe("work ledger", () => {
       { silent: true },
     )
     expect(result.brief.done.items.find((item) => item.id === "U2")?.status).not.toBe("landed")
+  })
+
+  test("a live suite result emits one suite milestone", () => {
+    const ledger = new WorkLedger()
+    ledger.update(evidence({ children: [], commits: [], messages: [] }), { silent: true })
+    const result = ledger.update(
+      evidence({
+        revision: 7,
+        children: [],
+        commits: [],
+        messages: [],
+        steps: [
+          {
+            id: "suite-1",
+            at: 1_000_400,
+            category: "command",
+            label: "Running tests",
+            hint: "bun test",
+            outcome: "passed",
+            files: [],
+            paths: ["test/unrelated.test.ts"],
+            outcomeMode: "pass-fail",
+            commandKind: "test",
+            delegated: false,
+          },
+        ],
+      }),
+    )
+    expect(result.milestones.filter((milestone) => milestone.kind === "suite")).toEqual([
+      expect.objectContaining({ label: "Running tests", outcome: "passed" }),
+    ])
+  })
+
+  test("a caveat that mentions a fallback does not retire itself", () => {
+    const ledger = new WorkLedger()
+    const message = {
+      id: "risk-fallback",
+      at: 1_000_500,
+      role: "assistant" as const,
+      text: "AES-256 creation is impossible; there is no fallback path.",
+      files: [],
+    }
+    ledger.update(evidence({ messages: [message], children: [], commits: [] }), { silent: true })
+    const next = ledger.update(
+      evidence({ messages: [message], children: [], commits: [] }),
+      { silent: true },
+    )
+    expect(next.brief.risk.text).toContain("AES-256")
+  })
+
+  test("a negated commit sentence does not land a unit", () => {
+    const ledger = new WorkLedger()
+    const result = ledger.update(
+      evidence({
+        children: [],
+        commits: [],
+        messages: [
+          {
+            id: "negated",
+            at: 1_000_600,
+            role: "assistant",
+            text: "U2 Vita preview card is not committed yet.",
+            files: [],
+          },
+        ],
+      }),
+      { silent: true },
+    )
+    expect(result.brief.done.items.find((item) => item.id === "U2")?.status).not.toBe("landed")
+  })
+
+  test("a parent step after child settlement returns the unit to Now", () => {
+    const ledger = new WorkLedger()
+    const settled: ChildRecord = { ...VITA_CHILDREN[0]!, settled: true }
+    const result = ledger.update(
+      evidence({
+        children: [settled],
+        commits: [],
+        messages: [],
+        steps: [
+          {
+            id: "parent-resume",
+            at: 1_000_700,
+            category: "edit",
+            label: "Writing preview",
+            hint: "src/ui",
+            outcome: "1 file",
+            files: ["src/ui/preview.c"],
+            paths: [],
+            outcomeMode: "success",
+            commandKind: null,
+            delegated: false,
+          },
+        ],
+      }),
+      { silent: true },
+    )
+    expect(result.brief.now.items.map((item) => item.id)).toContain("U2")
+  })
+
+  test("a planless session lists completed commits in Done", () => {
+    const ledger = new WorkLedger()
+    const result = ledger.update(
+      evidence({
+        plan: { path: null, units: [], evidenceRevision: 1, notice: null },
+        messages: [],
+        children: [],
+        commits: [
+          commit("aaa1111", "Add archive core", ["src/archive.ts"], 1_000_010),
+          commit("bbb2222", "Add ZIP reader", ["src/zip.ts"], 1_000_020),
+        ],
+      }),
+      { silent: true },
+    )
+    expect(result.brief.done.text).toContain("2 completed milestones")
+    expect(result.brief.done.items.map((item) => item.label)).toEqual(["Add archive core", "Add ZIP reader"])
+  })
+
+  test("a disproved unit is removed from Next", () => {
+    const reviewPlan = parsePlan("### U1. One\n### U2. Two\n### U3. Three", "docs/plans/review.md")
+    const ledger = new WorkLedger()
+    const result = ledger.update(
+      evidence({
+        plan: reviewPlan,
+        commits: [],
+        children: [],
+        messages: [
+          {
+            id: "finding",
+            at: 1_000_100,
+            role: "assistant",
+            text: "U2 is stubbed and cannot work.",
+            files: [],
+          },
+        ],
+      }),
+      { silent: true },
+    )
+    expect(result.brief.next.text).toContain("U1")
   })
 
   test("a no-plan, no-feature session invents no name", () => {

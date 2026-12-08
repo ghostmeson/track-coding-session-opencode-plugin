@@ -189,7 +189,7 @@ export class StreamingDashboard {
       this.clearLive()
       this.write(`${this.header()}\n`)
       this.lastPin = this.feed.pin
-      this.lastStateKey = stateNoticeKey(this.feed, this.connection)
+      this.lastStateKey = stateNoticeKey(this.connection)
       for (const milestone of this.feed.milestones) this.printedMilestones.add(milestone.id)
     }
 
@@ -208,8 +208,8 @@ export class StreamingDashboard {
       lines.push("")
     }
 
-    const notice = formatStateNotice(this.feed, this.connection, now)
-    const key = stateNoticeKey(this.feed, this.connection)
+    const notice = formatStateNotice(this.connection, now)
+    const key = stateNoticeKey(this.connection)
     if (!first && notice && key !== this.lastStateKey) {
       lines.push(this.paintNotice(notice))
     }

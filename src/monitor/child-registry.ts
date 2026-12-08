@@ -37,6 +37,7 @@ export class ChildRegistry {
     const record = this.records.get(id)
     if (!record || !title) return record ?? null
     record.title = title
+    record.unit = record.unit ?? normalizeUnitID(title)
     return record
   }
 

@@ -308,6 +308,49 @@ describe("Monitor event ingestion", () => {
     expect(monitor.snapshot().brief.now.text).toBe("Second read task")
   })
 
+  test("a commit discovered after the pin appears as a live milestone", async () => {
+    const commits: import("../src/monitor/types.ts").Commit[] = []
+    let ready: () => void = () => {}
+    const milestone = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    const { monitor } = await setup({
+      evidence: {
+        history: async (_sessionID, revision) => ({
+          messages: [],
+          compactionBoundary: null,
+          evidenceRevision: revision,
+        }),
+        plan: async (_input, revision) => ({
+          path: "docs/plans/archive.md",
+          units: [{ id: "U1", title: "Archive core", files: ["src/archive.ts"], done: false }],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+        commits: async (_input, revision) => ({
+          commits,
+          evidenceRevision: revision,
+          notice: null,
+        }),
+      },
+      onFeed: (feed) => {
+        if (feed.milestones.some((item) => item.kind === "commit")) ready()
+      },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    commits.push({ hash: "abc9999", subject: "U1 Archive core", at: 3, files: ["src/archive.ts"] })
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    await Promise.race([
+      milestone,
+      new Promise<void>((_, reject) => setTimeout(() => reject(new Error("commit milestone missing")), 500)),
+    ])
+    expect(
+      monitor.snapshot().milestones.some(
+        (item) => item.kind === "commit" && item.label.includes("Archive core"),
+      ),
+    ).toBe(true)
+  })
+
   test("a failed history read degrades instead of hanging on the reading placeholder", async () => {
     let ready: () => void = () => {}
     const settled = new Promise<void>((resolve) => {
@@ -498,6 +541,73 @@ describe("Monitor event ingestion", () => {
     expect(calls).toBeGreaterThanOrEqual(1)
     expect(seenModel).toBe("opencode/deepseek-v4.1-flash-free")
     expect(prompt).toContain("Evidence spans:")
+
+    monitor.handleEvent(event("session.tool.input.started", { sessionID: "s1", id: "t1", name: "read" }))
+    monitor.handleEvent(
+      event("session.tool.called", { sessionID: "s1", id: "t1", input: { filePath: "README.md" } }),
+    )
+    expect(monitor.snapshot().brief.now.text).toBe("Building archive export")
+    expect(monitor.snapshot().brief.now.mode).toBe("model")
+  })
+
+  test("repeated identical waiting states print distinct attention milestones", async () => {
+    const { monitor } = await setup()
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    monitor.handleEvent(
+      event("permission.asked", { sessionID: "s1", id: "p1", action: "delete", resources: ["src/archive"] }),
+    )
+    monitor.handleEvent(event("permission.replied", { sessionID: "s1", requestID: "p1" }))
+    monitor.handleEvent(
+      event("permission.asked", { sessionID: "s1", id: "p2", action: "delete", resources: ["src/archive"] }),
+    )
+    const attention = monitor.snapshot().milestones.filter((milestone) => milestone.kind === "attention")
+    expect(attention).toHaveLength(2)
+    expect(new Set(attention.map((milestone) => milestone.id)).size).toBe(2)
+  })
+
+  test("an already-idle child discovered at pin reports its unit instead of keeping it in Now", async () => {
+    let ready: () => void = () => {}
+    const settled = new Promise<void>((resolve) => {
+      ready = resolve
+    })
+    const { monitor } = await setup({
+      sessions: [
+        { id: "s1", title: "Build archive" },
+        {
+          id: "c1",
+          parentID: "s1",
+          title: "Implement U2 ZIP writer",
+          time: { created: 1, busy: 1, idle: 2 },
+        },
+      ],
+      evidence: {
+        history: async (_sessionID, revision) => ({
+          messages: [],
+          compactionBoundary: null,
+          evidenceRevision: revision,
+        }),
+        plan: async (_input, revision) => ({
+          path: "docs/plans/archive.md",
+          units: [{ id: "U2", title: "ZIP writer", files: ["src/zip.ts"], done: false }],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+        commits: async (_input, revision) => ({
+          commits: [],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+      },
+      onFeed: (feed) => {
+        if (feed.brief.done.items.some((item) => item.id === "U2" && item.status === "reported")) ready()
+      },
+    })
+    await Promise.race([
+      settled,
+      new Promise<void>((_, reject) => setTimeout(() => reject(new Error("idle child did not report")), 500)),
+    ])
+    expect(monitor.snapshot().brief.now.items.map((item) => item.id)).not.toContain("U2")
+    expect(monitor.snapshot().brief.done.items.find((item) => item.id === "U2")?.status).toBe("reported")
   })
 
   test("a successful tool clears the failure streak before later failures", async () => {

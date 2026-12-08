@@ -15,26 +15,23 @@ export interface MilestoneOptions {
 
 export function formatMilestone(milestone: FeedMilestone, options: MilestoneOptions): string {
   const prefix = `${formatTime(milestone.at)}  `
-  const unit = milestone.unit ? `${milestone.unit} ` : ""
+  const showUnit =
+    milestone.unit &&
+    !["risk", "decision", "blocker"].includes(milestone.kind) &&
+    !milestone.label.startsWith(`${milestone.unit} `)
+  const unit = showUnit ? `${milestone.unit} ` : ""
   const suffix = milestone.outcome ? ` — ${milestone.outcome}` : ""
   const room = Math.max(4, options.width - prefix.length - suffix.length)
   return truncate(`${prefix}${truncate(`${unit}${milestone.label}`, room)}${suffix}`, options.width)
 }
 
-export function formatStateNotice(
-  _feed: FeedSnapshot,
-  connection: Connection,
-  now: number,
-): string | null {
+export function formatStateNotice(connection: Connection, now: number): string | null {
   if (connection === "disconnected") return `${formatTime(now)}  DISCONNECTED  Reconnecting...`
   return null
 }
 
-export function stateNoticeKey(
-  feed: FeedSnapshot,
-  connection: Connection,
-): string {
-  return `${connection}:${feed.status}:${feed.attention}`
+export function stateNoticeKey(connection: Connection): string {
+  return connection
 }
 
 export function formatNotice(text: string, width: number, now: number): string {

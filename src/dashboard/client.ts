@@ -81,7 +81,7 @@ export class DashboardClient {
   resync(): Promise<void> {
     if (!this.api) return Promise.resolve()
     return this.request(() => this.api!.state({}, this.requestOptions()))
-      .then((feed) => this.applyFeed(feed, true))
+      .then((feed) => this.applyFeed(feed))
       .catch(() => this.disconnect())
   }
 
@@ -148,7 +148,7 @@ export class DashboardClient {
       this.cleanup()
       return
     }
-    this.applyFeed(snapshot, true)
+    this.applyFeed(snapshot)
     this.options.onStatus("live")
 
     buffering = false
@@ -164,7 +164,7 @@ export class DashboardClient {
     this.pollTimer = setInterval(() => {
       void this.request(() => api.state({}, this.requestOptions()))
         .then((feed) => {
-          if (feed.revision !== this.revision) this.applyFeed(feed, true)
+          if (feed.revision !== this.revision) this.applyFeed(feed)
         })
         .catch(() => this.disconnect())
     }, 10_000)
@@ -227,8 +227,8 @@ export class DashboardClient {
     return this.options.location ? { location: { directory: this.options.location } } : undefined
   }
 
-  private applyFeed(feed: FeedSnapshot, force = false): void {
-    if (!force && feed.revision < this.revision) return
+  private applyFeed(feed: FeedSnapshot): void {
+    if (feed.revision < this.revision) return
     const merged = mergeFeed(this.lastFeed, feed)
     this.lastFeed = merged
     this.revision = feed.revision

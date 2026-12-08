@@ -1,4 +1,5 @@
 import type { Brief, BriefField } from "../rpc.ts"
+import { textTerms } from "./unit-matcher.ts"
 
 export interface BriefSpan {
   id: string
@@ -119,9 +120,16 @@ function preservesCaveat(evidence: string, output: string): boolean {
   return CAVEAT.test(output) && !weakened
 }
 
+const CAUSAL = /\b(because|therefore|due to|since|as a result|which causes)\b/i
+
 function hasUnsupportedCause(evidence: string, output: string): boolean {
-  if (!/\b(because|therefore|so that|due to|which causes)\b/i.test(output)) return false
-  return !/\b(because|therefore|due to|since|as a result)\b/i.test(evidence)
+  const cause = output.match(
+    /\b(?:because|therefore|due to|since|as a result|which causes)\b\s+(.+)/i,
+  )
+  if (!cause) return false
+  if (!CAUSAL.test(evidence)) return true
+  const lower = evidence.toLowerCase()
+  return textTerms(cause[1] ?? "", 4).some((term) => !lower.includes(term))
 }
 
 export interface FieldValidation {

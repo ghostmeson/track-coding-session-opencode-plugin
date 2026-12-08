@@ -103,6 +103,7 @@ describe("child lifecycle", () => {
     monitor.handleEvent(event("session.text.ended", { sessionID: "s1", text: "Parent finished." }))
     startChild(monitor)
     monitor.handleEvent(event("session.text.ended", { sessionID: "c1", text: "Child finished." }))
+    monitor.handleEvent(event("session.execution.succeeded", { sessionID: "c1" }))
     monitor.handleEvent(event("session.execution.succeeded", { sessionID: "s1" }))
     monitor.handleIdle("c1", [])
     monitor.tick()

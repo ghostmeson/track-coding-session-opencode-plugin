@@ -31,6 +31,15 @@ describe("work plan parsing", () => {
     expect(plan.units[11]?.done).toBe(true)
   })
 
+  test("attaches continuation and comma-separated file lists", () => {
+    const plan = parsePlan(
+      "### U1. One\n- **Files:** `src/one.ts`,\n  `src/two.ts`\n### U2. Two\n- **Files:** src/a.ts, src/b.ts",
+      "p.md",
+    )
+    expect(plan.units[0]?.files).toEqual(["src/one.ts", "src/two.ts"])
+    expect(plan.units[1]?.files).toEqual(["src/a.ts", "src/b.ts"])
+  })
+
   test("a unit without a Files line still parses", () => {
     const plan = parsePlan("### U1. One\nSome text\n### U2. Two\n- **Files:** `src/two.ts`", "p.md")
     expect(plan.units).toHaveLength(2)

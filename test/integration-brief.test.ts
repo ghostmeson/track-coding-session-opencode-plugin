@@ -84,6 +84,7 @@ describe("PM brief integration", () => {
 
   test("a child settling after the first brief emits one live milestone and marks the unit reported", async () => {
     const { monitor } = await setupVita()
+    monitor.handleEvent(event("session.execution.succeeded", { sessionID: "child-u2" }))
     monitor.handleIdle("child-u2", [])
     const snapshot = monitor.snapshot()
     const finishes = snapshot.milestones.filter((milestone) => milestone.kind === "delegate-finish")
