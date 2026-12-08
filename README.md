@@ -256,6 +256,8 @@ bun run demo
 
 `bun run demo` renders every dashboard state from a fake feed without a live session. The test suite covers event ingestion, plan and commit evidence, the work ledger, brief validation, child lifecycle, grouping and command truth, attention and alert policy, pin and presence behavior, the RPC contract, formatting and the row budget, the dashboard client, the launcher, focus probes, and the TUI commands.
 
+The implementation plan and verification contract live at [docs/plans/2026-12-03-1508-feat-pm-progress-brief-plan.md](docs/plans/2026-12-03-1508-feat-pm-progress-brief-plan.md).
+
 Current verification:
 
 ```text
