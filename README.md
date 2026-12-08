@@ -196,7 +196,7 @@ flowchart LR
 ```
 
 - `src/index.ts` is the server plugin. It subscribes to session events, owns the observer, registers the RPC surface, and forwards feed and alert events.
-- `src/monitor/observer.ts` is the brain: pin state, event routing, child lifecycle, presence leases, attention, and alert policy.
+- `src/monitor/observer.ts` routes events, owns pin state, attention, and alert policy; `evidence.ts`, `child-lifecycle.ts`, and `presence.ts` hold the evidence read, child, and presence collaborators.
 - `src/monitor/work-plan.ts`, `history.ts`, and `git-log.ts` read the active plan, the post-compaction session context, and bounded commits.
 - `src/monitor/work-ledger.ts`, `unit-matcher.ts`, and `child-registry.ts` turn that evidence into Now, Done, Risk, and Next without double counting.
 - `src/monitor/brief.ts` and `brief-prompt.ts` phrase the deterministic fields with the configured model and reject added, dropped, or weakened facts.
@@ -303,7 +303,10 @@ src/
   focus.ts               macOS frontmost-terminal probe
   applescript.ts         shared AppleScript string escaping
   monitor/
-    observer.ts          pin, feed state, event routing, presence, alerts
+    observer.ts          pin, event routing, feed state, alerts
+    evidence.ts          evidence reads, ledger calls, model phrasing
+    child-lifecycle.ts   child discovery, delegation, settlement
+    presence.ts          dashboard leases, focus state, primary client
     step-grouper.ts      intent-level grouping and live activity
     tool-classifier.ts   tool name/input to category and label
     attention.ts         waiting, stalled, and looping precedence
