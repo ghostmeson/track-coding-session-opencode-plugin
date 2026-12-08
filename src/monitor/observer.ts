@@ -69,6 +69,7 @@ export interface MonitorDeps {
   onAlert?: (alert: FeedAlert) => void
   generate?: TextGenerator
   evidence?: MonitorEvidence
+  readTimeoutMs?: number
 }
 
 interface OpenTool {
@@ -102,6 +103,9 @@ interface PresenceEntry {
 
 const PRESENCE_TTL_MS = 30_000
 const FEED_THROTTLE_MS = 250
+const READ_TIMEOUT_MS = 10_000
+const READ_RETRY_MS = 5_000
+const READ_RETRIES = 2
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {}
@@ -133,6 +137,22 @@ function commitHash(value: unknown): string {
     if (match) return match[1]!
   }
   return ""
+}
+
+function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
 }
 
 function mergeHistory(history: HistoryRead, live: HistoryMessage[]): HistoryRead {
@@ -183,6 +203,7 @@ export class Monitor {
   private readonly onFeed: (feed: FeedSnapshot) => void
   private readonly onAlert: (alert: FeedAlert) => void
   private readonly evidence: MonitorEvidence
+  private readonly readTimeoutMs: number
 
   private pin: PinRecord | null = null
   private feed: FeedSnapshot
@@ -224,6 +245,8 @@ export class Monitor {
   private evidenceReady = false
   private readPromise: Promise<void> | null = null
   private readGeneration = 0
+  private readRetries = 0
+  private readRetryTimer: ReturnType<typeof setTimeout> | null = null
   private liveMessages: HistoryMessage[] = []
   private executionEnded = new Set<string>()
   private milestoneSequence = 0
@@ -240,6 +263,7 @@ export class Monitor {
     this.onFeed = deps.onFeed ?? (() => {})
     this.onAlert = deps.onAlert ?? (() => {})
     this.evidence = deps.evidence ?? {}
+    this.readTimeoutMs = deps.readTimeoutMs ?? READ_TIMEOUT_MS
     this.feed = emptyFeed(this.now())
     this.grouper = new StepGrouper(deps.config.stepGapMs)
     this.writer = new BriefWriter(deps.config.headlineModel, deps.config.headlineIntervalMs, deps.generate)
@@ -379,6 +403,11 @@ export class Monitor {
     this.parents.clear()
     this.sessionTitles.clear()
     this.liveMessages = []
+    this.readRetries = 0
+    if (this.readRetryTimer) {
+      clearTimeout(this.readRetryTimer)
+      this.readRetryTimer = null
+    }
     this.executionEnded.clear()
     this.milestoneSequence = 0
     this.ledgerKey = ""
@@ -1078,17 +1107,19 @@ export class Monitor {
     this.readGeneration = generation
     const task = (async () => {
       const notices: FeedNotice[] = []
-      let history: HistoryRead = normalizeHistory([], revision)
-      let plan: PlanRead = {
-        path: null,
-        units: [],
-        evidenceRevision: revision,
-        notice: null,
-      }
-      let git: GitRead = { commits: [], evidenceRevision: revision, notice: null }
+      let history: HistoryRead = this.history ?? normalizeHistory([], revision)
+      let plan: PlanRead =
+        this.plan ?? {
+          path: null,
+          units: [],
+          evidenceRevision: revision,
+          notice: null,
+        }
+      let git: GitRead = { commits: this.commits, evidenceRevision: revision, notice: null }
+      let failed = false
       const gitPromise = this.evidence.commits
         ? this.evidence.commits({ location: pin.location, since: this.taskStart }, revision).catch(() => ({
-            commits: [],
+            commits: this.commits,
             evidenceRevision: revision,
             notice: "Commit history unavailable",
           }))
@@ -1096,13 +1127,18 @@ export class Monitor {
 
       try {
         if (this.evidence.history) {
-          history = await this.evidence.history(pin.sessionID, revision)
+          history = await withDeadline(
+            this.evidence.history(pin.sessionID, revision),
+            this.readTimeoutMs,
+            "session context",
+          )
         }
       } catch {
+        failed = true
         notices.push({
           id: "degraded-history",
           kind: "degraded",
-          text: "Session context unavailable; showing live milestones only.",
+          text: "Session context unavailable; showing the last known brief.",
         })
       }
       if (generation !== this.pinGeneration) return
@@ -1111,17 +1147,22 @@ export class Monitor {
 
       try {
         if (this.evidence.plan) {
-          plan = await this.evidence.plan(
-            {
-              messages: this.history.messages,
-              taskStart: this.taskStart,
-              readFile: this.evidence.readFile ?? (async () => ""),
-              listPlans: this.evidence.listPlans ?? (async () => []),
-            },
-            revision,
+          plan = await withDeadline(
+            this.evidence.plan(
+              {
+                messages: this.history.messages,
+                taskStart: this.taskStart,
+                readFile: this.evidence.readFile ?? (async () => ""),
+                listPlans: this.evidence.listPlans ?? (async () => []),
+              },
+              revision,
+            ),
+            this.readTimeoutMs,
+            "plan evidence",
           )
         }
       } catch {
+        failed = true
         notices.push({ id: "degraded-plan", kind: "degraded", text: "Plan evidence unavailable." })
       }
       if (generation !== this.pinGeneration) return
@@ -1129,8 +1170,9 @@ export class Monitor {
 
       git = await gitPromise
       if (generation !== this.pinGeneration) return
-      this.commits = git.commits
+      this.commits = git.notice ? this.commits : git.commits
       this.gitNotice = git.notice
+      if (this.gitNotice) failed = true
       this.feed.notices = this.feed.notices.filter(
         (notice) => !["degraded-history", "degraded-plan", "degraded-git"].includes(notice.id),
       )
@@ -1139,6 +1181,21 @@ export class Monitor {
       this.evidenceReady = true
       this.applyLiveEvidence({ silent: backfill })
       this.emitFeed()
+      if (failed) {
+        if (this.readRetries < READ_RETRIES && !this.readRetryTimer) {
+          this.readRetries += 1
+          this.readRetryTimer = setTimeout(() => {
+            this.readRetryTimer = null
+            if (this.pin) void this.readEvidence(this.pinGeneration)
+          }, READ_RETRY_MS)
+        }
+      } else {
+        this.readRetries = 0
+        if (this.readRetryTimer) {
+          clearTimeout(this.readRetryTimer)
+          this.readRetryTimer = null
+        }
+      }
       void this.phraseCurrentBrief()
     })()
     this.readPromise = task
@@ -1268,6 +1325,10 @@ export class Monitor {
     if (this.feedTimer) {
       clearTimeout(this.feedTimer)
       this.feedTimer = null
+    }
+    if (this.readRetryTimer) {
+      clearTimeout(this.readRetryTimer)
+      this.readRetryTimer = null
     }
     if (this.ticker) {
       clearInterval(this.ticker)

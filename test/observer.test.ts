@@ -58,6 +58,7 @@ async function setup(
     onAlert: options.onAlert,
     generate: options.generate,
     evidence: options.evidence,
+    readTimeoutMs: options.readTimeoutMs,
   })
   await monitor.watch("s1", "/project")
   clock.advance(1)
@@ -369,6 +370,58 @@ describe("Monitor event ingestion", () => {
         (item) => item.kind === "commit" && item.label.includes("Archive core"),
       ),
     ).toBe(true)
+  })
+
+  test("a hung evidence read times out, keeps the previous brief, and reports degradation", async () => {
+    let historyCalls = 0
+    let noticed: () => void = () => {}
+    const degraded = new Promise<void>((resolve) => {
+      noticed = resolve
+    })
+    let briefReady: () => void = () => {}
+    const firstBrief = new Promise<void>((resolve) => {
+      briefReady = resolve
+    })
+    const { monitor } = await setup({
+      readTimeoutMs: 10,
+      evidence: {
+        history: () => {
+          historyCalls += 1
+          if (historyCalls === 1) {
+            return Promise.resolve({
+              messages: [],
+              compactionBoundary: null,
+              evidenceRevision: 1,
+            })
+          }
+          return new Promise(() => {})
+        },
+        plan: async (_input, revision) => ({
+          path: "docs/plans/archive.md",
+          units: [{ id: "U1", title: "Archive core", files: ["src/archive.ts"], done: false }],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+        commits: async (_input, revision) => ({
+          commits: [],
+          evidenceRevision: revision,
+          notice: null,
+        }),
+      },
+      onFeed: (feed) => {
+        if (feed.brief.next.text.includes("U1")) briefReady()
+        if (feed.notices.some((notice) => notice.id === "degraded-history")) noticed()
+      },
+    })
+    await firstBrief
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    monitor.handleEvent(event("session.execution.started", { sessionID: "s1" }))
+    await Promise.race([
+      degraded,
+      new Promise<void>((_, reject) => setTimeout(() => reject(new Error("timeout notice missing")), 500)),
+    ])
+    expect(monitor.snapshot().brief.next.text).toContain("U1")
+    monitor.stop()
   })
 
   test("a failed history read degrades instead of hanging on the reading placeholder", async () => {
