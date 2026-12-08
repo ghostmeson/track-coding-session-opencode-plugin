@@ -256,6 +256,42 @@ describe("brief phrasing", () => {
     expect(calls).toBe(2)
   })
 
+  test("a timed-out call keeps the single in-flight slot until it settles", async () => {
+    let release: (value: { text: string }) => void = () => {}
+    const gate = new Promise<{ text: string }>((resolve) => {
+      release = resolve
+    })
+    let calls = 0
+    const instance = new BriefWriter(
+      model,
+      60_000,
+      {
+        generate: () => {
+          calls += 1
+          return gate
+        },
+      },
+      10,
+    )
+    const source = vitaBrief()
+    const timedOut = await instance.maybePhrase(source, briefSpans(source), 1, now)
+    expect(timedOut?.failed).toBe(true)
+    expect(timedOut?.reasons[0]).toContain("timed out")
+
+    const changed = brief({
+      ...source,
+      next: briefField({ text: "U9 Preview list", items: source.next.items }),
+    })
+    expect(await instance.maybePhrase(changed, briefSpans(changed), 2, now + 25_000)).toBeNull()
+    expect(calls).toBe(1)
+
+    release({ text: valid })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const next = await instance.maybePhrase(changed, briefSpans(changed), 3, now + 25_001)
+    expect(next).not.toBeNull()
+    expect(calls).toBe(2)
+  })
+
   test("the debounce gate suppresses a changed brief inside two seconds", async () => {
     let calls = 0
     const instance = new BriefWriter(model, 1_000, {
